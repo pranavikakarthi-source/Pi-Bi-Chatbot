@@ -98,7 +98,24 @@ export async function acquireCallMedia({ video = false } = {}) {
   }
 }
 
-export async function acquireScreenShareStream() {
+export function buildDisplayMediaConstraints(displaySurface = "monitor") {
+  const safeSurface =
+    displaySurface === "window" || displaySurface === "browser"
+      ? displaySurface
+      : "monitor";
+
+  return {
+    video: {
+      displaySurface: safeSurface,
+    },
+    audio: false,
+    preferCurrentTab: safeSurface === "browser",
+    surfaceSwitching: "include",
+    monitorTypeSurfaces: "include",
+  };
+}
+
+export async function acquireScreenShareStream({ displaySurface = "monitor" } = {}) {
   if (
     typeof navigator === "undefined" ||
     !navigator.mediaDevices?.getDisplayMedia
@@ -106,10 +123,38 @@ export async function acquireScreenShareStream() {
     throw new Error("Screen sharing is not supported on this device.");
   }
 
-  return navigator.mediaDevices.getDisplayMedia({
-    video: true,
-    audio: false,
-  });
+  if (typeof window !== "undefined" && window.electronAPI?.setScreenShareSurface) {
+    try {
+      await window.electronAPI.setScreenShareSurface(displaySurface);
+    } catch {
+      // Ignore Electron IPC failures.
+    }
+  }
+
+  const constraints = buildDisplayMediaConstraints(displaySurface);
+  try {
+    return await navigator.mediaDevices.getDisplayMedia(constraints);
+  } catch (err) {
+    // Only fall back for unsupported constraint shape, never override user cancel.
+    if (err instanceof Error && (err.name === "TypeError" || err.name === "OverconstrainedError")) {
+      return navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+    }
+    throw err;
+  }
+}
+
+export function isRemotePeerVideoActive(stream, peerState) {
+  if (!stream) return false;
+  const tracks = stream.getVideoTracks ? stream.getVideoTracks() : [];
+  const hasLiveTrack = tracks.some(
+    (t) => t.readyState === "live" && !t.muted
+  );
+  if (!hasLiveTrack) return false;
+  if (!peerState) return true;
+  return Boolean(peerState.isVideoOn || peerState.isScreenSharing);
 }
 
 export function stopMediaStream(stream) {

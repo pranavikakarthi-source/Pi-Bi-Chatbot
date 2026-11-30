@@ -38,6 +38,7 @@ function mapAuthUserToProfile(authUser, dbRow) {
     displayName,
     about: dbRow?.about || meta.about || "Hey there! I am using PingMe.",
     phone: dbRow?.phone || meta.phone || "",
+    dateOfBirth: dbRow?.date_of_birth || meta.date_of_birth || "",
     avatarUrl: dbRow?.avatar_url || meta.avatar_url || "",
     isOnline: Boolean(dbRow?.is_online),
     isVerified: Boolean(dbRow?.is_verified ?? authUser?.email_confirmed_at),

@@ -5,6 +5,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   sendNotification(payload) {
     ipcRenderer.send("notify", payload);
   },
+  setScreenShareSurface(surface) {
+    return ipcRenderer.invoke("set-screen-share-surface", surface);
+  },
   onOpenConversation(callback) {
     if (typeof callback !== "function") return () => {};
     const listener = (_event, conversationId) => {

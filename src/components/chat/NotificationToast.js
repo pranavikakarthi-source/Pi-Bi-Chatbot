@@ -17,7 +17,7 @@ export default function NotificationToast({ toast, onOpen, onDismiss }) {
         />
         <button
           type="button"
-          onClick={() => onOpen(toast.conversationId)}
+          onClick={() => onOpen(toast.conversationId, toast)}
           className="min-w-0 flex-1 text-left cursor-pointer"
         >
           <p className="text-xs font-semibold text-[#2b8c98] dark:text-[#4eb8c7] truncate">

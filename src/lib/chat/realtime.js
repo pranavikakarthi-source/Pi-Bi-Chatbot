@@ -333,3 +333,74 @@ export function filterConversationsWithPreferences(
 
   return sortConversationsWithPreferences(filtered, prefsByConvId);
 }
+
+export function parseDobDayMonth(dobStr) {
+  const raw = String(dobStr || "").trim();
+  if (!raw) return null;
+
+  // dd-mm-yyyy (standard PingMe DOB format)
+  const dmy = /^(\d{2})-(\d{2})-(\d{4})$/.exec(raw);
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const month = Number(dmy[2]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { day, month };
+    }
+  }
+
+  // yyyy-mm-dd fallback
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (ymd) {
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { day, month };
+    }
+  }
+
+  return null;
+}
+
+export function getLocalDateKey(nowDate = new Date()) {
+  const yyyy = nowDate.getFullYear();
+  const mm = String(nowDate.getMonth() + 1).padStart(2, "0");
+  const dd = String(nowDate.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function isBirthdayToday(dobStr, nowDateOrKey = new Date()) {
+  const parsed = parseDobDayMonth(dobStr);
+  if (!parsed) return false;
+
+  if (typeof nowDateOrKey === "string") {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(nowDateOrKey.trim());
+    if (!m) return false;
+    return parsed.day === Number(m[3]) && parsed.month === Number(m[2]);
+  }
+
+  return (
+    parsed.day === nowDateOrKey.getDate() &&
+    parsed.month === nowDateOrKey.getMonth() + 1
+  );
+}
+
+export function getBirthdayUsersToday(users, excludeUserId = "", nowDateOrKey = new Date()) {
+  if (!Array.isArray(users) || users.length === 0) return [];
+  if (typeof nowDateOrKey === "string" && !nowDateOrKey.trim()) return [];
+  const seen = new Set();
+  const result = [];
+  for (const user of users) {
+    if (!user?.id || user.id === excludeUserId) continue;
+    if (seen.has(user.id)) continue;
+    if (isBirthdayToday(user.dateOfBirth, nowDateOrKey)) {
+      seen.add(user.id);
+      result.push(user);
+    }
+  }
+  return result;
+}
+
+export function formatBirthdayWishMessage(user) {
+  const name = user?.displayName || user?.fullName || user?.username || "friend";
+  return `Happy Birthday, ${name}! 🎂🎉🥳`;
+}

@@ -2,7 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import AvatarBadge from "./AvatarBadge";
-import { formatCallDuration } from "@/lib/calling/webrtc";
+import {
+  formatCallDuration,
+  isRemotePeerVideoActive,
+} from "@/lib/calling/webrtc";
 
 function StreamVideo({ stream, muted = false, mirror = false, className = "" }) {
   const videoRef = useRef(null);
@@ -16,6 +19,14 @@ function StreamVideo({ stream, muted = false, mirror = false, className = "" }) 
     if (stream) {
       el.play().catch(() => {});
     }
+    return () => {
+      try {
+        el.pause?.();
+        el.srcObject = null;
+      } catch {
+        // Ignore cleanup errors.
+      }
+    };
   }, [stream]);
 
   return (
@@ -75,6 +86,7 @@ export default function CallOverlay({
   const [isMinimized, setIsMinimized] = useState(false);
   const [sidePanelTab, setSidePanelTab] = useState(null); // null | "participants" | "chat"
   const [showInviteModal, setShowInviteModal] = useState(false);
+  const [showScreenSharePicker, setShowScreenSharePicker] = useState(false);
   const [pinnedUserId, setPinnedUserId] = useState(null);
   const [callChatInput, setCallChatInput] = useState("");
   const [participantQuery, setParticipantQuery] = useState("");
@@ -217,11 +229,9 @@ export default function CallOverlay({
   ).length;
   const isConnected = activeCall.status === "connected" || connectedCount > 0;
 
-  const anyRemoteVideoOn = otherParticipants.some((p) => {
-    const stream = remoteStreams?.[p.id];
-    const hasTrack = stream?.getVideoTracks?.().some((t) => t.readyState === "live");
-    return Boolean(hasTrack && (peerStates?.[p.id]?.isVideoOn ?? true));
-  });
+  const anyRemoteVideoOn = otherParticipants.some((p) =>
+    isRemotePeerVideoActive(remoteStreams?.[p.id], peerStates?.[p.id])
+  );
 
   const showVideoStage =
     activeCall.callType === "video" ||
@@ -595,17 +605,27 @@ export default function CallOverlay({
                 const peerStream = spotlightPeer
                   ? remoteStreams?.[spotlightPeer.id]
                   : null;
-                const peerHasVideo =
-                  Boolean(
-                    peerStream?.getVideoTracks?.().some((t) => t.readyState === "live")
-                  ) && (peerStates?.[spotlightPeer?.id]?.isVideoOn ?? true);
+                const peerIsScreenSharing = Boolean(
+                  spotlightPeer && peerStates?.[spotlightPeer.id]?.isScreenSharing
+                );
+                const peerHasVideo = Boolean(
+                  spotlightPeer &&
+                    isRemotePeerVideoActive(
+                      peerStream,
+                      peerStates?.[spotlightPeer.id]
+                    )
+                );
 
                 if (spotlightPeer && peerHasVideo) {
                   return (
                     <StreamVideo
                       stream={peerStream}
                       muted
-                      className="h-full w-full object-cover"
+                      className={`h-full w-full ${
+                        peerIsScreenSharing
+                          ? "object-contain bg-black"
+                          : "object-cover"
+                      }`}
                     />
                   );
                 }
@@ -652,6 +672,11 @@ export default function CallOverlay({
                     size="xs"
                   />
                   <span className="font-medium">{primaryPeer.displayName}</span>
+                  {peerStates?.[primaryPeer.id]?.isScreenSharing && (
+                    <span className="rounded-full bg-[#2b8c98] px-2 py-0.5 text-[10px] font-semibold text-white">
+                      Sharing screen
+                    </span>
+                  )}
                 </div>
               )}
 
@@ -693,10 +718,10 @@ export default function CallOverlay({
               <div className="shrink-0 flex items-center gap-2.5 overflow-x-auto pb-1">
                 {otherParticipants.map((member) => {
                   const stream = remoteStreams?.[member.id];
-                  const hasVideo =
-                    Boolean(
-                      stream?.getVideoTracks?.().some((t) => t.readyState === "live")
-                    ) && (peerStates?.[member.id]?.isVideoOn ?? true);
+                  const hasVideo = isRemotePeerVideoActive(
+                    stream,
+                    peerStates?.[member.id]
+                  );
                   const pinned = primaryPeer?.id === member.id;
                   const muted = peerStates?.[member.id]?.isMuted;
 
@@ -739,7 +764,76 @@ export default function CallOverlay({
         )}
 
         {/* Bottom Control Dock (Image 4 dark pill + Images 2/3 controls) */}
-        <footer className="shrink-0 pb-6 pt-2 px-4 flex justify-center z-10">
+        <footer className="relative shrink-0 pb-6 pt-2 px-4 flex justify-center z-20">
+          {showScreenSharePicker && !isScreenSharing && (
+            <>
+              <div
+                className="fixed inset-0 z-10"
+                onClick={() => setShowScreenSharePicker(false)}
+              />
+              <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-20 w-72 rounded-2xl border border-white/15 bg-[#162028]/95 p-3 shadow-2xl backdrop-blur-md">
+                <div className="flex items-center justify-between gap-2 mb-2 px-1">
+                  <p className="text-xs font-semibold text-white">
+                    Choose what to share
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowScreenSharePicker(false)}
+                    className="text-xs text-neutral-400 hover:text-white cursor-pointer"
+                    aria-label="Close screen share options"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  {[
+                    {
+                      id: "monitor",
+                      title: "Entire Screen",
+                      desc: "Full screen of your monitor",
+                      badge: "Full Screen",
+                    },
+                    {
+                      id: "window",
+                      title: "App Window",
+                      desc: "Share a single open window",
+                      badge: null,
+                    },
+                    {
+                      id: "browser",
+                      title: "Browser Tab",
+                      desc: "Share only one browser tab",
+                      badge: null,
+                    },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setShowScreenSharePicker(false);
+                        onToggleScreenShare?.(opt.id);
+                      }}
+                      className="w-full rounded-xl border border-white/10 bg-white/5 hover:bg-[#2b8c98]/25 hover:border-[#2b8c98]/60 px-3 py-2 text-left transition cursor-pointer flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-white">
+                          {opt.title}
+                        </p>
+                        <p className="text-[11px] text-neutral-400 truncate">
+                          {opt.desc}
+                        </p>
+                      </div>
+                      {opt.badge && (
+                        <span className="shrink-0 rounded-full bg-[#2b8c98] px-2 py-0.5 text-[10px] font-semibold text-white">
+                          {opt.badge}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
           <div className="inline-flex flex-wrap items-center justify-center gap-3 sm:gap-4 rounded-[28px] border border-white/10 bg-[#182128]/95 px-5 py-3 shadow-2xl backdrop-blur-md">
             {/* Speaker / Audio Output */}
             <button
@@ -863,7 +957,14 @@ export default function CallOverlay({
             {/* Screen Share */}
             <button
               type="button"
-              onClick={onToggleScreenShare}
+              onClick={() => {
+                if (isScreenSharing) {
+                  setShowScreenSharePicker(false);
+                  onToggleScreenShare?.();
+                } else {
+                  setShowScreenSharePicker((prev) => !prev);
+                }
+              }}
               title={isScreenSharing ? "Stop sharing" : "Share screen"}
               className="flex flex-col items-center gap-1 cursor-pointer group"
             >
@@ -889,7 +990,9 @@ export default function CallOverlay({
                   <line x1="12" y1="17" x2="12" y2="21" />
                 </svg>
               </span>
-              <span className="text-[10px] text-neutral-300">Share</span>
+              <span className="text-[10px] text-neutral-300">
+                {isScreenSharing ? "Stop" : "Share"}
+              </span>
             </button>
 
             {/* End Call */}

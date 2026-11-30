@@ -19,6 +19,7 @@ const APP_USER_MODEL_ID = "com.pingme.desktop";
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
+let preferredDisplaySurface = "monitor";
 
 function normalizeUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
@@ -185,12 +186,20 @@ if (!gotSingleInstanceLock) {
       }
     );
 
+    ipcMain.handle("set-screen-share-surface", (_event, surface) => {
+      preferredDisplaySurface =
+        surface === "window" || surface === "monitor" ? surface : "monitor";
+      return preferredDisplaySurface;
+    });
+
     if (session.defaultSession.setDisplayMediaRequestHandler) {
       session.defaultSession.setDisplayMediaRequestHandler(
         async (_request, callback) => {
           try {
+            const types =
+              preferredDisplaySurface === "window" ? ["window", "screen"] : ["screen", "window"];
             const sources = await desktopCapturer.getSources({
-              types: ["screen", "window"],
+              types,
             });
             if (sources.length > 0) {
               callback({ video: sources[0] });

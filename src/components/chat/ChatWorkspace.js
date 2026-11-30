@@ -17,6 +17,9 @@ import {
   extractRecipientIds,
   filterConversationsWithPreferences,
   filterUserCallLogs,
+  formatBirthdayWishMessage,
+  getBirthdayUsersToday,
+  getLocalDateKey,
   getUserEventsChannelName,
   isCallParticipant,
   isConversationMember,
@@ -211,6 +214,7 @@ export default function ChatWorkspace({
   const [searchQuery, setSearchQuery] = useState("");
   const [chatPrefs, setChatPrefs] = useState({});
   const [chatContextMenu, setChatContextMenu] = useState(null);
+  const [todayDateKey, setTodayDateKey] = useState("");
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
   const [isInfoDrawerOpen, setIsInfoDrawerOpen] = useState(false);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
@@ -283,6 +287,21 @@ export default function ChatWorkspace({
   const callDurationTimerRef = useRef(null);
   const callDurationRef = useRef(0);
   const callSignalHandlersRef = useRef({});
+  const isCallMutedRef = useRef(isCallMuted);
+  const isCallVideoOnRef = useRef(isCallVideoOn);
+  const isScreenSharingRef = useRef(isScreenSharing);
+
+  useEffect(() => {
+    isCallMutedRef.current = isCallMuted;
+  }, [isCallMuted]);
+
+  useEffect(() => {
+    isCallVideoOnRef.current = isCallVideoOn;
+  }, [isCallVideoOn]);
+
+  useEffect(() => {
+    isScreenSharingRef.current = isScreenSharing;
+  }, [isScreenSharing]);
 
   const notifPermission = useSyncExternalStore(
     subscribeNotifPermission,
@@ -338,6 +357,118 @@ export default function ChatWorkspace({
   useEffect(() => {
     chatPrefsRef.current = chatPrefs;
   }, [chatPrefs]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const syncDateKey = () => {
+      if (cancelled) return;
+      const nextKey = getLocalDateKey();
+      setTodayDateKey((prev) => (prev === nextKey ? prev : nextKey));
+    };
+
+    Promise.resolve().then(syncDateKey);
+    const intervalId = window.setInterval(syncDateKey, 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, []);
+
+  const birthdayUsersToday = useMemo(
+    () => getBirthdayUsersToday(users, currentUser.id, todayDateKey),
+    [users, currentUser.id, todayDateKey]
+  );
+
+  const birthdayUserIdsToday = useMemo(
+    () => new Set(birthdayUsersToday.map((u) => u.id)),
+    [birthdayUsersToday]
+  );
+
+  useEffect(() => {
+    if (!todayDateKey || birthdayUsersToday.length === 0) return;
+
+    const storageKey = `pingme_bday_notified_${currentUser.id}`;
+    let notifiedIds = new Set();
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.dateKey === todayDateKey && Array.isArray(parsed.userIds)) {
+          notifiedIds = new Set(parsed.userIds);
+        }
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+
+    const pending = birthdayUsersToday.filter((u) => !notifiedIds.has(u.id));
+    if (pending.length === 0) return;
+
+    pending.forEach((u) => notifiedIds.add(u.id));
+    try {
+      window.localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          dateKey: todayDateKey,
+          userIds: Array.from(notifiedIds),
+        })
+      );
+    } catch {
+      // Ignore storage quota errors.
+    }
+
+    const primary = pending[0];
+    const namesSummary =
+      pending.length === 1
+        ? primary.displayName
+        : `${pending[0].displayName} +${pending.length - 1} more`;
+    const directConv = conversationsRef.current.find(
+      (conv) =>
+        conv.type === "direct" &&
+        conv.participants?.some((p) => p.id === primary.id)
+    );
+
+    const timer = window.setTimeout(() => {
+      playNotificationChime();
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setToastNotification({
+        id: `bday-${todayDateKey}-${primary.id}`,
+        conversationId: directConv?.id || "",
+        userId: primary.id,
+        isBirthday: true,
+        title: `🎂 ${namesSummary} — Birthday Today!`,
+        body: "Wish them a happy birthday!",
+        avatarUrl: primary.avatarUrl || "",
+      });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToastNotification(null);
+      }, 7000);
+
+      pending.forEach((bdayUser) => {
+        const convForUser = conversationsRef.current.find(
+          (conv) =>
+            conv.type === "direct" &&
+            conv.participants?.some((p) => p.id === bdayUser.id)
+        );
+        showBrowserDesktopNotification({
+          title: `🎂 ${bdayUser.displayName}'s Birthday`,
+          body: "Wish them a happy birthday!",
+          icon: bdayUser.avatarUrl || "",
+          conversationId: convForUser?.id || "",
+          onSelectConversation: (convId) => {
+            if (convId) {
+              setActiveConversationId(convId);
+              loadMessages(convId);
+            }
+          },
+        });
+      });
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [birthdayUsersToday, currentUser.id, loadMessages, todayDateKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1686,6 +1817,20 @@ export default function ChatWorkspace({
       pc.ontrack = (event) => {
         const incomingStream =
           event.streams?.[0] || new MediaStream([event.track]);
+
+        const syncRemoteStream = () => {
+          setRemoteCallStreams((prev) => ({
+            ...prev,
+            [peerUserId]: new MediaStream(incomingStream.getTracks()),
+          }));
+        };
+
+        if (event.track) {
+          event.track.onended = () => syncRemoteStream();
+          event.track.onmute = () => syncRemoteStream();
+          event.track.onunmute = () => syncRemoteStream();
+        }
+
         setRemoteCallStreams((prev) => ({
           ...prev,
           [peerUserId]: incomingStream,
@@ -2055,9 +2200,16 @@ export default function ChatWorkspace({
     let needsRenegotiation = false;
 
     for (const [, pc] of entries) {
-      const videoSender = pc
-        .getSenders()
-        .find((sender) => sender.track?.kind === "video");
+      const videoTransceiver = pc.getTransceivers
+        ? pc.getTransceivers().find(
+            (t) =>
+              t.sender?.track?.kind === "video" ||
+              t.receiver?.track?.kind === "video"
+          )
+        : null;
+      const videoSender =
+        videoTransceiver?.sender ||
+        pc.getSenders().find((sender) => sender.track?.kind === "video");
 
       if (videoSender) {
         await videoSender.replaceTrack(newTrack || null);
@@ -2072,14 +2224,71 @@ export default function ChatWorkspace({
     }
   }
 
+  async function stopScreenShare({ broadcast = true } = {}) {
+    if (screenTrackRef.current) {
+      const trackToStop = screenTrackRef.current;
+      screenTrackRef.current = null;
+      trackToStop.onended = null;
+      try {
+        trackToStop.stop();
+      } catch {
+        // Ignore stop errors.
+      }
+    }
+
+    if (localCallStreamRef.current) {
+      localCallStreamRef.current.getVideoTracks().forEach((t) => {
+        if (t !== cameraTrackRef.current) {
+          localCallStreamRef.current.removeTrack(t);
+        }
+      });
+
+      const cameraIsLiveAndOn =
+        Boolean(isCallVideoOnRef.current) &&
+        Boolean(cameraTrackRef.current) &&
+        cameraTrackRef.current.readyState === "live";
+
+      if (cameraTrackRef.current && cameraTrackRef.current.readyState === "live") {
+        if (
+          !localCallStreamRef.current
+            .getVideoTracks()
+            .includes(cameraTrackRef.current)
+        ) {
+          localCallStreamRef.current.addTrack(cameraTrackRef.current);
+        }
+        cameraTrackRef.current.enabled = Boolean(isCallVideoOnRef.current);
+      }
+
+      await replaceVideoTrackAcrossPeers(
+        cameraIsLiveAndOn ? cameraTrackRef.current : null
+      );
+
+      setLocalCallStream(
+        new MediaStream(localCallStreamRef.current.getTracks())
+      );
+    } else {
+      await replaceVideoTrackAcrossPeers(null);
+    }
+
+    isScreenSharingRef.current = false;
+    setIsScreenSharing(false);
+
+    const call = activeCallRef.current;
+    if (broadcast && call?.callId) {
+      broadcastMediaState(call.callId, {
+        muted: Boolean(isCallMutedRef.current),
+        videoOn: Boolean(isCallVideoOnRef.current),
+        screenSharing: false,
+      });
+    }
+  }
+
   async function handleToggleCallVideo() {
     const call = activeCallRef.current;
     if (!call) return;
 
-    if (isScreenSharing && screenTrackRef.current) {
-      screenTrackRef.current.stop();
-      screenTrackRef.current = null;
-      setIsScreenSharing(false);
+    if (isScreenSharingRef.current || screenTrackRef.current) {
+      await stopScreenShare({ broadcast: false });
     }
 
     const nextVideoOn = !isCallVideoOn;
@@ -2136,55 +2345,18 @@ export default function ChatWorkspace({
     }
   }
 
-  async function handleToggleScreenShare() {
+  async function handleToggleScreenShare(displaySurface = "monitor") {
     const call = activeCallRef.current;
     if (!call) return;
 
-    if (isScreenSharing) {
-      if (screenTrackRef.current) {
-        try {
-          screenTrackRef.current.stop();
-        } catch {
-          // Ignore stop errors.
-        }
-        screenTrackRef.current = null;
-      }
-      if (localCallStreamRef.current) {
-        localCallStreamRef.current.getVideoTracks().forEach((t) => {
-          if (t !== cameraTrackRef.current) {
-            localCallStreamRef.current.removeTrack(t);
-          }
-        });
-        if (cameraTrackRef.current && cameraTrackRef.current.readyState === "live") {
-          if (
-            !localCallStreamRef.current
-              .getVideoTracks()
-              .includes(cameraTrackRef.current)
-          ) {
-            localCallStreamRef.current.addTrack(cameraTrackRef.current);
-          }
-          cameraTrackRef.current.enabled = isCallVideoOn;
-          await replaceVideoTrackAcrossPeers(
-            isCallVideoOn ? cameraTrackRef.current : null
-          );
-        } else {
-          await replaceVideoTrackAcrossPeers(null);
-        }
-        setLocalCallStream(
-          new MediaStream(localCallStreamRef.current.getTracks())
-        );
-      }
-      setIsScreenSharing(false);
-      broadcastMediaState(call.callId, {
-        muted: isCallMuted,
-        videoOn: isCallVideoOn,
-        screenSharing: false,
-      });
+    if (isScreenSharingRef.current || screenTrackRef.current) {
+      await stopScreenShare({ broadcast: true });
       return;
     }
 
     try {
-      const displayStream = await acquireScreenShareStream();
+      setCallError("");
+      const displayStream = await acquireScreenShareStream({ displaySurface });
       const screenTrack = displayStream.getVideoTracks()[0];
       if (!screenTrack) return;
 
@@ -2201,17 +2373,18 @@ export default function ChatWorkspace({
         );
       }
       await replaceVideoTrackAcrossPeers(screenTrack);
+      isScreenSharingRef.current = true;
       setIsScreenSharing(true);
 
       screenTrack.onended = () => {
         if (screenTrackRef.current === screenTrack) {
-          handleToggleScreenShare();
+          stopScreenShare({ broadcast: true });
         }
       };
 
       broadcastMediaState(call.callId, {
-        muted: isCallMuted,
-        videoOn: true,
+        muted: Boolean(isCallMutedRef.current),
+        videoOn: Boolean(isCallVideoOnRef.current),
         screenSharing: true,
       });
     } catch {
@@ -2567,6 +2740,18 @@ export default function ChatWorkspace({
     typingStopTimerRef.current = window.setTimeout(() => {
       emitTyping(activeConversationId, false);
     }, 2200);
+  }
+
+  async function handleWishHappyBirthday(birthdayUser) {
+    if (!birthdayUser?.id) return;
+    await handleStartDirectChat(birthdayUser.id);
+    const wishText = formatBirthdayWishMessage(birthdayUser);
+    setDraftText((prev) => (prev.trim() ? prev : wishText));
+    window.requestAnimationFrame(() => {
+      if (draftInputRef.current) {
+        draftInputRef.current.focus();
+      }
+    });
   }
 
   async function handleStartDirectChat(targetUserId) {
@@ -3284,8 +3469,15 @@ export default function ChatWorkspace({
     <div className="h-screen w-full bg-[#f5f6f8] dark:bg-[#0b141a] text-[#111111] dark:text-neutral-100 flex overflow-hidden font-sans transition-colors">
       <NotificationToast
         toast={toastNotification}
-        onOpen={(convId) => {
+        onOpen={(convId, toast) => {
           setToastNotification(null);
+          if (toast?.isBirthday && toast?.userId) {
+            const bdayUser = usersById.get(toast.userId);
+            if (bdayUser) {
+              handleWishHappyBirthday(bdayUser);
+              return;
+            }
+          }
           if (convId) {
             setActiveConversationId(convId);
             if (
@@ -3586,6 +3778,52 @@ export default function ChatWorkspace({
           }}
           className="flex-1 overflow-y-auto px-2 py-2 space-y-1"
         >
+          {filterTab !== "calls" && birthdayUsersToday.length > 0 && (
+            <div className="mb-2 rounded-2xl border border-amber-200/80 dark:border-amber-700/50 bg-gradient-to-r from-amber-50 via-rose-50 to-amber-50 dark:from-[#261d14] dark:via-[#291822] dark:to-[#221d16] p-3 shadow-sm">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-300 mb-2">
+                <span>🎂</span>
+                <span>
+                  {birthdayUsersToday.length === 1
+                    ? "Birthday Today"
+                    : `Birthdays Today (${birthdayUsersToday.length})`}
+                </span>
+              </div>
+              <div className="space-y-2">
+                {birthdayUsersToday.map((bdayUser) => (
+                  <div
+                    key={bdayUser.id}
+                    className="flex items-center justify-between gap-2.5 rounded-xl bg-white/80 dark:bg-[#111b21]/80 px-2.5 py-2 border border-amber-100 dark:border-amber-900/40"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <AvatarBadge
+                        src={bdayUser.avatarUrl}
+                        name={bdayUser.displayName}
+                        isOnline={onlineUserIds.has(bdayUser.id)}
+                        showPresence
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-neutral-900 dark:text-neutral-100 truncate">
+                          {bdayUser.displayName}
+                        </p>
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300 truncate">
+                          Wish them a happy birthday!
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleWishHappyBirthday(bdayUser)}
+                      className="shrink-0 rounded-full bg-amber-500 hover:bg-amber-600 text-white px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer"
+                    >
+                      Wish 🎂
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {filterTab === "calls" ? (
             <div className="space-y-4">
               {(() => {
@@ -3973,9 +4211,19 @@ export default function ChatWorkspace({
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <p className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 truncate">
-                          {title}
-                        </p>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 truncate">
+                            {title}
+                          </p>
+                          {!isGroup && peer?.id && birthdayUserIdsToday.has(peer.id) && (
+                            <span
+                              title={`Today is ${title}'s birthday! Wish them a happy birthday`}
+                              className="shrink-0 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 text-[10px] font-semibold"
+                            >
+                              🎂 Birthday
+                            </span>
+                          )}
+                        </div>
                         <span
                           className={`text-[11px] shrink-0 ${
                             isUnread
@@ -4092,9 +4340,19 @@ export default function ChatWorkspace({
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
-                              <p className="text-sm font-medium text-neutral-900 dark:text-neutral-100 truncate">
-                                {person.displayName}
-                              </p>
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <p className="text-sm font-medium text-neutral-900 dark:text-neutral-100 truncate">
+                                  {person.displayName}
+                                </p>
+                                {birthdayUserIdsToday.has(person.id) && (
+                                  <span
+                                    title="Wish them a happy birthday!"
+                                    className="shrink-0 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 text-[10px] font-semibold"
+                                  >
+                                    🎂 Wish!
+                                  </span>
+                                )}
+                              </div>
                               <span
                                 className={`text-[11px] font-medium shrink-0 ${online
                                   ? "text-emerald-600 dark:text-emerald-400"
@@ -4330,6 +4588,23 @@ export default function ChatWorkspace({
                 </button>
               </div>
             </header>
+
+            {!activeInfo.isGroup &&
+              activeInfo.peer?.id &&
+              birthdayUserIdsToday.has(activeInfo.peer.id) && (
+                <div className="px-4 sm:px-6 py-2 bg-gradient-to-r from-amber-50 via-rose-50 to-amber-50 dark:from-[#261d14] dark:via-[#291822] dark:to-[#221d16] border-b border-amber-200/80 dark:border-amber-800/50 flex items-center justify-between gap-3">
+                  <p className="text-xs font-medium text-amber-900 dark:text-amber-200 truncate">
+                    🎂 Today is <span className="font-semibold">{activeInfo.title}</span>&apos;s birthday — wish them a happy birthday!
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleWishHappyBirthday(activeInfo.peer)}
+                    className="shrink-0 rounded-full bg-amber-500 hover:bg-amber-600 text-white px-3 py-1 text-xs font-semibold transition cursor-pointer"
+                  >
+                    Wish Happy Birthday 🎉
+                  </button>
+                </div>
+              )}
 
             {/* Messages Timeline */}
             <div
