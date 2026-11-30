@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import fs from "node:fs";
 import path from "node:path";
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   listAllChatUsers,
@@ -16,6 +17,7 @@ import { WorkspaceShellSkeleton } from "@/components/chat/ChatSkeletons";
 import ChatWorkspace from "@/components/chat/ChatWorkspace";
 
 async function AuthenticatedChatApp() {
+  await connection();
   const supabase = await createClient();
   const {
     data: { user },
