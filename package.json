@@ -10,6 +10,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "seed:admin": "node --env-file=.env.local scripts/seed-admin.mjs",
     "electron": "electron .",
     "electron:dev": "concurrently -k \"npm run dev\" \"wait-on http://localhost:3000 && electron .\"",
     "electron:start": "concurrently -k \"npm run start\" \"wait-on http://localhost:3000 && electron .\"",

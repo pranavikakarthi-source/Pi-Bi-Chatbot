@@ -13,6 +13,17 @@ function mapAuthUserToProfile(authUser, dbRow) {
   const username = dbRow?.username || meta.username || "";
   const displayName =
     fullName || username || (email ? email.split("@")[0] : "User");
+  const profileCompleted = Boolean(
+    dbRow?.profile_completed ?? meta.profile_completed
+  );
+  const hasApprovalColumn = Boolean(
+    dbRow && Object.prototype.hasOwnProperty.call(dbRow, "approval_status")
+  );
+  const approvalStatus = hasApprovalColumn
+    ? dbRow.approval_status || "pending"
+    : profileCompleted
+      ? "approved"
+      : "pending";
 
   return {
     id: authUser.id,
@@ -24,17 +35,25 @@ function mapAuthUserToProfile(authUser, dbRow) {
     phone: dbRow?.phone || meta.phone || "",
     avatarUrl: dbRow?.avatar_url || meta.avatar_url || "",
     isOnline: Boolean(dbRow?.is_online),
+    isVerified: Boolean(dbRow?.is_verified ?? authUser?.email_confirmed_at),
+    createdAt: dbRow?.created_at || authUser?.created_at || null,
+    lastLoginAt: dbRow?.last_login_at || authUser?.last_sign_in_at || null,
     lastSeenAt: dbRow?.last_seen_at || authUser?.last_sign_in_at || null,
-    profileCompleted: Boolean(
-      dbRow?.profile_completed ?? meta.profile_completed
-    ),
+    profileCompleted,
+    approvalStatus,
+    approvedAt: dbRow?.approved_at || null,
+    rejectionReason: dbRow?.rejection_reason || "",
   };
 }
 
 /**
- * Fetches all registered users (merged from auth.users and public.users).
+ * Fetches registered users (merged from auth.users and public.users).
+ * By default returns only approved users for chat contact lists.
  */
-export async function listAllChatUsers(adminSupabase) {
+export async function listAllChatUsers(
+  adminSupabase,
+  { approvedOnly = true } = {}
+) {
   const { data: authList, error: authErr } =
     await adminSupabase.auth.admin.listUsers({
       page: 1,
@@ -57,6 +76,7 @@ export async function listAllChatUsers(adminSupabase) {
   return (authList?.users || [])
     .filter((u) => Boolean(u.email))
     .map((authUser) => mapAuthUserToProfile(authUser, dbMap.get(authUser.id)))
+    .filter((u) => (!approvedOnly ? true : u.profileCompleted && u.approvalStatus === "approved"))
     .sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
@@ -260,4 +280,59 @@ export async function listConversationMessages(
   const nextBefore = pageMessages[0]?.created_at || null;
 
   return { messages: pageMessages, hasMore, nextBefore };
+}
+
+/**
+ * Lists all users sorted by most recent sign-in / registration for the Admin Panel.
+ */
+export async function listAdminUsersDirectory(
+  adminSupabase,
+  { search = "", filter = "all" } = {}
+) {
+  const allUsers = await listAllChatUsers(adminSupabase, {
+    approvedOnly: false,
+  });
+
+  const counts = {
+    all: allUsers.length,
+    pendingApproval: allUsers.filter(
+      (u) => u.profileCompleted && u.approvalStatus === "pending"
+    ).length,
+    approved: allUsers.filter((u) => u.approvalStatus === "approved").length,
+    rejected: allUsers.filter((u) => u.approvalStatus === "rejected").length,
+    online: allUsers.filter((u) => u.isOnline).length,
+    verified: allUsers.filter((u) => u.isVerified).length,
+    pending: allUsers.filter((u) => !u.profileCompleted).length,
+  };
+
+  const query = String(search || "").trim().toLowerCase();
+
+  const users = allUsers
+    .filter((u) => {
+      if (
+        filter === "pending_approval" &&
+        !(u.profileCompleted && u.approvalStatus === "pending")
+      ) {
+        return false;
+      }
+      if (filter === "approved" && u.approvalStatus !== "approved") return false;
+      if (filter === "rejected" && u.approvalStatus !== "rejected") return false;
+      if (filter === "online" && !u.isOnline) return false;
+      if (filter === "verified" && !u.isVerified) return false;
+      if (filter === "pending" && u.profileCompleted) return false;
+      if (!query) return true;
+      return (
+        u.displayName.toLowerCase().includes(query) ||
+        u.email.toLowerCase().includes(query) ||
+        (u.username || "").toLowerCase().includes(query) ||
+        (u.phone || "").toLowerCase().includes(query)
+      );
+    })
+    .sort((a, b) => {
+      const aTs = new Date(a.lastLoginAt || a.createdAt || 0).getTime();
+      const bTs = new Date(b.lastLoginAt || b.createdAt || 0).getTime();
+      return bTs - aTs;
+    });
+
+  return { users, counts };
 }

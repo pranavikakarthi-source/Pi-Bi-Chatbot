@@ -11,6 +11,12 @@ import {
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import {
+  broadcastToRecipients,
+  extractRecipientIds,
+  getUserEventsChannelName,
+  isConversationMember,
+} from "@/lib/chat/realtime";
+import {
   isElectronRuntime,
   playNotificationChime,
   registerServiceWorkerAndSubscribe,
@@ -274,6 +280,7 @@ export default function ChatWorkspace({
   const docInputRef = useRef(null);
   const messagesEndRef = useRef(null);
 
+  const supabaseClientRef = useRef(null);
   const globalChannelRef = useRef(null);
   const activeConversationIdRef = useRef(activeConversationId);
   const conversationsRef = useRef(conversations);
@@ -414,20 +421,32 @@ export default function ChatWorkspace({
     }
   }, []);
 
+  const broadcastToConversation = useCallback(
+    (conversationId, event, payload, explicitRecipientIds = null) => {
+      const client = supabaseClientRef.current;
+      if (!client || !conversationId) return;
+      const conv = conversationsRef.current.find((c) => c.id === conversationId);
+      const targets = Array.isArray(explicitRecipientIds)
+        ? explicitRecipientIds
+        : extractRecipientIds(conv, currentUser.id);
+      if (targets.length === 0) return;
+      broadcastToRecipients(client, targets, event, payload, currentUser.id).catch(
+        () => {}
+      );
+    },
+    [currentUser.id]
+  );
+
   const acknowledgeReceipt = useCallback(
     async (conversationId, status) => {
       if (!conversationId) return;
       const timestamp = new Date().toISOString();
 
-      globalChannelRef.current?.send({
-        type: "broadcast",
-        event: "message_receipt",
-        payload: {
-          conversationId,
-          userId: currentUser.id,
-          status,
-          timestamp,
-        },
+      broadcastToConversation(conversationId, "message_receipt", {
+        conversationId,
+        userId: currentUser.id,
+        status,
+        timestamp,
       });
 
       if (
@@ -447,7 +466,7 @@ export default function ChatWorkspace({
         // Ignore transient receipt failures.
       }
     },
-    [currentUser.id]
+    [broadcastToConversation, currentUser.id]
   );
 
   const loadMessages = useCallback(
@@ -582,8 +601,21 @@ export default function ChatWorkspace({
   }, [loadMessages]);
 
   const notifyIncomingMessage = useCallback(
-    (msg) => {
-      if (!msg?.id || msg.sender_id === currentUser.id) return;
+    (msg, { allowMembershipIds = null } = {}) => {
+      if (!msg?.id || !msg?.conversation_id || msg.sender_id === currentUser.id) {
+        return;
+      }
+
+      const memberOfConv =
+        isConversationMember(
+          conversationsRef.current,
+          msg.conversation_id,
+          currentUser.id
+        ) ||
+        (Array.isArray(allowMembershipIds) &&
+          allowMembershipIds.includes(currentUser.id));
+      if (!memberOfConv) return;
+
       if (notifiedMsgIdsRef.current.has(msg.id)) return;
       notifiedMsgIdsRef.current.add(msg.id);
 
@@ -682,9 +714,10 @@ export default function ChatWorkspace({
     }
   }
 
-  // Supabase Realtime: presence, typing broadcasts, and postgres changes.
+  // Supabase Realtime: presence, call broadcasts, per-user chat broadcasts, and RLS postgres changes.
   useEffect(() => {
     const supabase = createClient();
+    supabaseClientRef.current = supabase;
 
     const presenceChannel = supabase.channel("global-presence", {
       config: {
@@ -739,8 +772,42 @@ export default function ChatWorkspace({
     globalChannelRef.current = eventsChannel;
 
     eventsChannel
+      .on("broadcast", { event: "call_invite" }, ({ payload }) => {
+        callSignalHandlersRef.current.onInvite?.(payload);
+      })
+      .on("broadcast", { event: "call_join" }, ({ payload }) => {
+        callSignalHandlersRef.current.onJoin?.(payload);
+      })
+      .on("broadcast", { event: "call_signal" }, ({ payload }) => {
+        callSignalHandlersRef.current.onSignal?.(payload);
+      })
+      .on("broadcast", { event: "call_media_state" }, ({ payload }) => {
+        callSignalHandlersRef.current.onMediaState?.(payload);
+      })
+      .on("broadcast", { event: "call_decline" }, ({ payload }) => {
+        callSignalHandlersRef.current.onDecline?.(payload);
+      })
+      .on("broadcast", { event: "call_end" }, ({ payload }) => {
+        callSignalHandlersRef.current.onEnd?.(payload);
+      })
+      .on("broadcast", { event: "call_busy" }, ({ payload }) => {
+        callSignalHandlersRef.current.onBusy?.(payload);
+      })
+      .subscribe();
+
+    // Private per-user channel so 1-on-1 / group chat messages & notifications only reach intended participants.
+    const userEventsChannel = supabase
+      .channel(getUserEventsChannelName(currentUser.id))
       .on("broadcast", { event: "typing" }, ({ payload }) => {
-        if (!payload?.conversationId || payload.userId === currentUser.id) {
+        if (
+          !payload?.conversationId ||
+          payload.userId === currentUser.id ||
+          !isConversationMember(
+            conversationsRef.current,
+            payload.conversationId,
+            currentUser.id
+          )
+        ) {
           return;
         }
 
@@ -773,7 +840,39 @@ export default function ChatWorkspace({
       })
       .on("broadcast", { event: "new_message" }, ({ payload }) => {
         const msg = payload?.message;
-        if (!msg?.id || !msg?.conversation_id) return;
+        if (!msg?.id || !msg?.conversation_id || msg.sender_id === currentUser.id) {
+          return;
+        }
+
+        if (
+          Array.isArray(payload?.recipientIds) &&
+          !payload.recipientIds.includes(currentUser.id)
+        ) {
+          return;
+        }
+
+        const hasExistingMembership = isConversationMember(
+          conversationsRef.current,
+          msg.conversation_id,
+          currentUser.id
+        );
+        const hasPayloadConversationAccess = Boolean(
+          payload?.conversation?.id === msg.conversation_id &&
+            Array.isArray(payload?.conversation?.participants) &&
+            payload.conversation.participants.some((p) => p?.id === currentUser.id)
+        );
+        const hasRecipientGrant = Boolean(
+          Array.isArray(payload?.recipientIds) &&
+            payload.recipientIds.includes(currentUser.id)
+        );
+
+        if (
+          !hasExistingMembership &&
+          !hasPayloadConversationAccess &&
+          !hasRecipientGrant
+        ) {
+          return;
+        }
 
         setMessagesByConv((prev) => {
           const existing = prev[msg.conversation_id] || [];
@@ -784,6 +883,16 @@ export default function ChatWorkspace({
         setConversations((prev) => {
           const exists = prev.some((c) => c.id === msg.conversation_id);
           if (!exists) {
+            if (hasPayloadConversationAccess) {
+              return [
+                {
+                  ...payload.conversation,
+                  lastMessage: msg,
+                  lastMessageAt: msg.created_at,
+                },
+                ...prev,
+              ];
+            }
             if (
               String(msg.conversation_id).startsWith("direct:") &&
               String(msg.conversation_id).includes(currentUser.id)
@@ -821,19 +930,29 @@ export default function ChatWorkspace({
           );
         });
 
-        if (msg.sender_id !== currentUser.id) {
-          notifyIncomingMessage(msg);
-          const isViewing =
-            activeConversationIdRef.current === msg.conversation_id &&
-            document.visibilityState === "visible";
-          acknowledgeReceipt(
-            msg.conversation_id,
-            isViewing ? "read" : "delivered"
-          );
-        }
+        const allowIds =
+          hasPayloadConversationAccess || hasRecipientGrant
+            ? [currentUser.id]
+            : null;
+        notifyIncomingMessage(msg, { allowMembershipIds: allowIds });
+        const isViewing =
+          activeConversationIdRef.current === msg.conversation_id &&
+          document.visibilityState === "visible";
+        acknowledgeReceipt(
+          msg.conversation_id,
+          isViewing ? "read" : "delivered"
+        );
       })
       .on("broadcast", { event: "message_receipt" }, ({ payload }) => {
-        if (!payload?.conversationId || payload.userId === currentUser.id) {
+        if (
+          !payload?.conversationId ||
+          payload.userId === currentUser.id ||
+          !isConversationMember(
+            conversationsRef.current,
+            payload.conversationId,
+            currentUser.id
+          )
+        ) {
           return;
         }
         const ts = payload.timestamp || new Date().toISOString();
@@ -850,11 +969,43 @@ export default function ChatWorkspace({
           }));
         }
       })
-      .on("broadcast", { event: "conversation_created" }, () => {
+      .on("broadcast", { event: "conversation_created" }, ({ payload }) => {
+        if (
+          Array.isArray(payload?.recipientIds) &&
+          !payload.recipientIds.includes(currentUser.id)
+        ) {
+          return;
+        }
+        const conv = payload?.conversation;
+        if (
+          conv?.id &&
+          Array.isArray(conv.participants) &&
+          conv.participants.some((p) => p?.id === currentUser.id)
+        ) {
+          setConversations((prev) => {
+            if (prev.some((c) => c.id === conv.id)) return prev;
+            return [conv, ...prev];
+          });
+          setMessagesByConv((prev) => ({
+            ...prev,
+            [conv.id]: prev[conv.id] || [],
+          }));
+          return;
+        }
         refreshBootstrap();
       })
       .on("broadcast", { event: "conversation_updated" }, ({ payload }) => {
-        if (payload?.conversationId && payload?.avatarUrl !== undefined) {
+        if (
+          !payload?.conversationId ||
+          !isConversationMember(
+            conversationsRef.current,
+            payload.conversationId,
+            currentUser.id
+          )
+        ) {
+          return;
+        }
+        if (payload?.avatarUrl !== undefined) {
           setConversations((prev) =>
             prev.map((c) =>
               c.id === payload.conversationId
@@ -869,27 +1020,6 @@ export default function ChatWorkspace({
         } else {
           refreshBootstrap();
         }
-      })
-      .on("broadcast", { event: "call_invite" }, ({ payload }) => {
-        callSignalHandlersRef.current.onInvite?.(payload);
-      })
-      .on("broadcast", { event: "call_join" }, ({ payload }) => {
-        callSignalHandlersRef.current.onJoin?.(payload);
-      })
-      .on("broadcast", { event: "call_signal" }, ({ payload }) => {
-        callSignalHandlersRef.current.onSignal?.(payload);
-      })
-      .on("broadcast", { event: "call_media_state" }, ({ payload }) => {
-        callSignalHandlersRef.current.onMediaState?.(payload);
-      })
-      .on("broadcast", { event: "call_decline" }, ({ payload }) => {
-        callSignalHandlersRef.current.onDecline?.(payload);
-      })
-      .on("broadcast", { event: "call_end" }, ({ payload }) => {
-        callSignalHandlersRef.current.onEnd?.(payload);
-      })
-      .on("broadcast", { event: "call_busy" }, ({ payload }) => {
-        callSignalHandlersRef.current.onBusy?.(payload);
       })
       .subscribe();
 
@@ -928,7 +1058,8 @@ export default function ChatWorkspace({
           });
 
           if (msg.sender_id !== currentUser.id) {
-            notifyIncomingMessage(msg);
+            // Postgres RLS guarantees `msg.conversation_id` belongs to `currentUser.id`.
+            notifyIncomingMessage(msg, { allowMembershipIds: [currentUser.id] });
             const isViewing =
               activeConversationIdRef.current === msg.conversation_id &&
               document.visibilityState === "visible";
@@ -996,7 +1127,9 @@ export default function ChatWorkspace({
       expireTimers.clear();
       supabase.removeChannel(presenceChannel);
       supabase.removeChannel(eventsChannel);
+      supabase.removeChannel(userEventsChannel);
       supabase.removeChannel(dbChannel);
+      supabaseClientRef.current = null;
       globalChannelRef.current = null;
     };
   }, [
@@ -2096,16 +2229,12 @@ export default function ChatWorkspace({
   });
 
   function emitTyping(conversationId, isTyping) {
-    if (!conversationId || !globalChannelRef.current) return;
-    globalChannelRef.current.send({
-      type: "broadcast",
-      event: "typing",
-      payload: {
-        conversationId,
-        userId: currentUser.id,
-        name: currentUser.displayName,
-        isTyping,
-      },
+    if (!conversationId) return;
+    broadcastToConversation(conversationId, "typing", {
+      conversationId,
+      userId: currentUser.id,
+      name: currentUser.displayName,
+      isTyping,
     });
   }
 
@@ -2219,11 +2348,17 @@ export default function ChatWorkspace({
     setActiveConversationId(conv.id);
     setMessagesByConv((prev) => ({ ...prev, [conv.id]: prev[conv.id] || [] }));
 
-    globalChannelRef.current?.send({
-      type: "broadcast",
-      event: "conversation_created",
-      payload: { conversationId: conv.id },
-    });
+    const recipientIds = extractRecipientIds(conv, currentUser.id);
+    broadcastToConversation(
+      conv.id,
+      "conversation_created",
+      {
+        conversationId: conv.id,
+        conversation: conv,
+        recipientIds,
+      },
+      recipientIds
+    );
   }
 
   async function handleCreateGroup({ name, memberIds, avatarFile = null }) {
@@ -2278,11 +2413,17 @@ export default function ChatWorkspace({
     setActiveConversationId(conv.id);
     setMessagesByConv((prev) => ({ ...prev, [conv.id]: [] }));
 
-    globalChannelRef.current?.send({
-      type: "broadcast",
-      event: "conversation_created",
-      payload: { conversationId: conv.id },
-    });
+    const recipientIds = extractRecipientIds(conv, currentUser.id);
+    broadcastToConversation(
+      conv.id,
+      "conversation_created",
+      {
+        conversationId: conv.id,
+        conversation: conv,
+        recipientIds,
+      },
+      recipientIds
+    );
   }
 
   async function handleUpdateGroupAvatar(conversationId, file) {
@@ -2312,14 +2453,10 @@ export default function ChatWorkspace({
       )
     );
 
-    globalChannelRef.current?.send({
-      type: "broadcast",
-      event: "conversation_updated",
-      payload: {
-        conversationId,
-        avatarUrl: data.avatarUrl,
-        name: data.name,
-      },
+    broadcastToConversation(conversationId, "conversation_updated", {
+      conversationId,
+      avatarUrl: data.avatarUrl,
+      name: data.name,
     });
   }
 
@@ -2428,6 +2565,7 @@ export default function ChatWorkspace({
         String(targetConvId).startsWith("group:");
 
       let savedMsg;
+      let targetRecipientIds = extractRecipientIds(targetConv, currentUser.id);
       if (stillLocalOnly) {
         if (attachmentToSend) {
           setChatError(
@@ -2485,6 +2623,9 @@ export default function ChatWorkspace({
         }
 
         savedMsg = data.message;
+        if (Array.isArray(data.recipientIds)) {
+          targetRecipientIds = data.recipientIds;
+        }
         if (recipientOnline && !savedMsg.delivered_at) {
           savedMsg = { ...savedMsg, delivered_at: savedMsg.created_at };
         }
@@ -2519,11 +2660,23 @@ export default function ChatWorkspace({
           )
       );
 
-      globalChannelRef.current?.send({
-        type: "broadcast",
-        event: "new_message",
-        payload: { message: savedMsg },
-      });
+      broadcastToConversation(
+        targetConvId,
+        "new_message",
+        {
+          message: savedMsg,
+          recipientIds: targetRecipientIds,
+          conversation: targetConv
+            ? {
+                ...targetConv,
+                id: targetConvId,
+                lastMessage: savedMsg,
+                lastMessageAt: savedMsg.created_at,
+              }
+            : null,
+        },
+        targetRecipientIds
+      );
     } catch (err) {
       setChatError(
         err instanceof Error ? err.message : "Failed to send message."
@@ -2824,6 +2977,29 @@ export default function ChatWorkspace({
                       </svg>
                       <span>Wallpaper</span>
                     </button>
+
+                    {currentUser.isAdmin && (
+                      <Link
+                        href="/admin"
+                        onClick={() => setIsMoreMenuOpen(false)}
+                        className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-[13.5px] font-medium text-[#5b46e5] dark:text-[#818cf8] hover:bg-neutral-100 dark:hover:bg-white/10 transition border-t border-neutral-100 dark:border-neutral-700/60 mt-1"
+                      >
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.9"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="h-4 w-4 shrink-0"
+                        >
+                          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
+                          <path d="m9 12 2 2 4-4" />
+                        </svg>
+                        <span>Admin Panel</span>
+                      </Link>
+                    )}
                   </div>
                 )}
               </div>

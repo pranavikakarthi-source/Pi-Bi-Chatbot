@@ -1,20 +1,16 @@
 import { NextResponse } from "next/server";
+import { requireApprovedChatUser } from "@/lib/auth/chat-guard";
 import { sendPushToRecipients } from "@/lib/notifications/push";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isChatSchemaPendingError, listUserCallLogs } from "@/lib/supabase/chat";
-import { createClient } from "@/lib/supabase/server";
 
 export async function GET() {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const auth = await requireApprovedChatUser();
+    if (!auth.ok) {
+      return auth.response;
     }
+    const { user } = auth;
 
     const adminSupabase = createAdminClient();
     const { callLogs, callTablesReady } = await listUserCallLogs(
@@ -35,15 +31,11 @@ export async function GET() {
 
 export async function POST(request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const auth = await requireApprovedChatUser();
+    if (!auth.ok) {
+      return auth.response;
     }
+    const { user } = auth;
 
     const body = await request.json();
     const callId = String(body?.callId || "").trim();
@@ -143,15 +135,11 @@ export async function POST(request) {
 
 export async function PATCH(request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const auth = await requireApprovedChatUser();
+    if (!auth.ok) {
+      return auth.response;
     }
+    const { user } = auth;
 
     const body = await request.json();
     const callId = String(body?.callId || "").trim();

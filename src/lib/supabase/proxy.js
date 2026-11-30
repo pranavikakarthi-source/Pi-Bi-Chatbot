@@ -4,6 +4,8 @@ import { getSupabaseConfig } from "./config";
 
 const PUBLIC_PATHS = [
   "/login",
+  "/admin",
+  "/api/admin",
   "/signup",
   "/auth/callback",
   "/api/auth",

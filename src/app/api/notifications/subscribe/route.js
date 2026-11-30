@@ -1,19 +1,15 @@
 import { NextResponse } from "next/server";
+import { requireApprovedChatUser } from "@/lib/auth/chat-guard";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isChatSchemaPendingError } from "@/lib/supabase/chat";
-import { createClient } from "@/lib/supabase/server";
 
 export async function POST(request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const guard = await requireApprovedChatUser();
+    if (!guard.ok) {
+      return guard.response;
     }
+    const { user } = guard;
 
     const body = await request.json();
     const endpoint = String(body?.endpoint || "").trim();
@@ -62,15 +58,11 @@ export async function POST(request) {
 
 export async function DELETE(request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const guard = await requireApprovedChatUser();
+    if (!guard.ok) {
+      return guard.response;
     }
+    const { user } = guard;
 
     const body = await request.json();
     const endpoint = String(body?.endpoint || "").trim();

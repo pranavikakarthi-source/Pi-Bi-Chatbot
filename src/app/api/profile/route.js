@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { ensurePublicBucket } from "@/lib/supabase/storage";
-import { getUserRecordById, syncUserRecord } from "@/lib/supabase/users";
+import {
+  getUserRecordById,
+  resolveUserApprovalState,
+  syncUserRecord,
+} from "@/lib/supabase/users";
 import { getFirstZodError, profileSetupSchema } from "@/lib/validation/schemas";
 
 const AVATAR_BUCKET = "avatars";
@@ -28,6 +32,7 @@ export async function GET() {
 
     const { user: dbUser } = await getUserRecordById(user.id);
     const meta = user.user_metadata || {};
+    const accessState = resolveUserApprovalState(dbUser, meta);
 
     return NextResponse.json({
       ok: true,
@@ -39,9 +44,8 @@ export async function GET() {
         about: dbUser?.about ?? meta.about ?? "",
         dateOfBirth: dbUser?.date_of_birth ?? meta.date_of_birth ?? "",
         avatarUrl: dbUser?.avatar_url ?? meta.avatar_url ?? "",
-        profileCompleted: Boolean(
-          dbUser?.profile_completed ?? meta.profile_completed
-        ),
+        profileCompleted: accessState.profileCompleted,
+        approvalStatus: accessState.approvalStatus,
       },
     });
   } catch (err) {
@@ -178,8 +182,16 @@ export async function POST(request) {
       );
     }
 
+    const accessState = resolveUserApprovalState(
+      syncResult.user,
+      updatedMetadata
+    );
+    const redirectTo = accessState.isApproved ? "/" : "/pending-approval";
+
     return NextResponse.json({
       ok: true,
+      approvalStatus: accessState.approvalStatus,
+      redirectTo,
       profile: {
         username,
         fullName,
@@ -188,6 +200,7 @@ export async function POST(request) {
         dateOfBirth,
         avatarUrl,
         profileCompleted: true,
+        approvalStatus: accessState.approvalStatus,
       },
     });
   } catch (err) {

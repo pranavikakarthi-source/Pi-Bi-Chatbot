@@ -10,8 +10,13 @@ import {
   listUserCallLogs,
   listUserConversations,
 } from "@/lib/supabase/chat";
+import { hasAdminAccessForChatUser } from "@/lib/auth/admin";
 import { createClient } from "@/lib/supabase/server";
-import { getUserRecordById, syncUserRecord } from "@/lib/supabase/users";
+import {
+  getUserRecordById,
+  resolveUserApprovalState,
+  syncUserRecord,
+} from "@/lib/supabase/users";
 import { getCachedNewChats } from "@/lib/cache/redis";
 import { WorkspaceShellSkeleton } from "@/components/chat/ChatSkeletons";
 import ChatWorkspace from "@/components/chat/ChatWorkspace";
@@ -34,24 +39,31 @@ async function AuthenticatedChatApp() {
   }
 
   const meta = user.user_metadata || {};
-  const profileCompleted = Boolean(
-    dbUser?.profile_completed ?? meta.profile_completed
-  );
+  const accessState = resolveUserApprovalState(dbUser, meta);
 
-  if (!profileCompleted) {
+  if (!accessState.profileCompleted) {
     redirect("/profile-setup");
+  }
+
+  if (!accessState.isApproved) {
+    redirect("/pending-approval");
   }
 
   const adminSupabase = createAdminClient();
   const allUsers = await listAllChatUsers(adminSupabase);
   const usersById = new Map(allUsers.map((u) => [u.id, u]));
 
-  const currentUser = usersById.get(user.id) || {
+  const baseCurrentUser = usersById.get(user.id) || {
     id: user.id,
     email: user.email,
     displayName: dbUser?.full_name || meta.full_name || user.email,
     username: dbUser?.username || meta.username || "",
     avatarUrl: dbUser?.avatar_url || meta.avatar_url || "",
+  };
+
+  const currentUser = {
+    ...baseCurrentUser,
+    isAdmin: await hasAdminAccessForChatUser(user.email),
   };
 
   const otherUsers = allUsers.filter((u) => u.id !== user.id);

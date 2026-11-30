@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { invalidateUserConversationCaches } from "@/lib/cache/redis";
+import { requireApprovedChatUser } from "@/lib/auth/chat-guard";
 import { sendPushToConversationMembers } from "@/lib/notifications/push";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { createClient } from "@/lib/supabase/server";
 import { ensurePublicBucket } from "@/lib/supabase/storage";
 import {
   isChatSchemaPendingError,
@@ -44,15 +44,11 @@ function sanitizeFileName(name) {
 
 export async function GET(request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const auth = await requireApprovedChatUser();
+    if (!auth.ok) {
+      return auth.response;
     }
+    const { user } = auth;
 
     const { searchParams } = new URL(request.url);
     const conversationId = String(searchParams.get("conversationId") || "").trim();
@@ -118,15 +114,11 @@ export async function GET(request) {
 
 export async function POST(request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const auth = await requireApprovedChatUser();
+    if (!auth.ok) {
+      return auth.response;
     }
+    const { user } = auth;
 
     const contentType = request.headers.get("content-type") || "";
     let conversationId = "";
@@ -329,6 +321,10 @@ export async function POST(request) {
         .eq("conversation_id", conversationId),
     ]);
 
+    const recipientIds = (convParticipants || [])
+      .map((p) => p.user_id)
+      .filter((id) => id && id !== user.id);
+
     await invalidateUserConversationCaches(
       (convParticipants || []).map((p) => p.user_id)
     ).catch(() => {});
@@ -346,6 +342,7 @@ export async function POST(request) {
     return NextResponse.json({
       ok: true,
       message: insertedMsg,
+      recipientIds,
     });
   } catch (err) {
     return NextResponse.json(

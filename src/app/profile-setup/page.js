@@ -2,7 +2,10 @@ import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { getUserRecordById } from "@/lib/supabase/users";
+import {
+  getUserRecordById,
+  resolveUserApprovalState,
+} from "@/lib/supabase/users";
 import ProfileSetupForm from "@/components/profile/ProfileSetupForm";
 
 export const metadata = {
@@ -23,6 +26,7 @@ async function ProfileSetupContent() {
 
   const { user: dbUser } = await getUserRecordById(user.id);
   const meta = user.user_metadata || {};
+  const accessState = resolveUserApprovalState(dbUser, meta);
 
   const initialProfile = {
     username: dbUser?.username ?? meta.username ?? "",
@@ -31,9 +35,8 @@ async function ProfileSetupContent() {
     about: dbUser?.about ?? meta.about ?? "",
     dateOfBirth: dbUser?.date_of_birth ?? meta.date_of_birth ?? "",
     avatarUrl: dbUser?.avatar_url ?? meta.avatar_url ?? "",
-    profileCompleted: Boolean(
-      dbUser?.profile_completed ?? meta.profile_completed
-    ),
+    profileCompleted: accessState.profileCompleted,
+    approvalStatus: accessState.approvalStatus,
   };
 
   return <ProfileSetupForm initialProfile={initialProfile} />;

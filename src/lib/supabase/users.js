@@ -135,3 +135,80 @@ export async function getUserRecordById(userId) {
 
   return { user: data, missingTable: false, schemaPending: false };
 }
+
+/**
+ * Resolves profile completion and admin approval state cleanly for any user record.
+ */
+export function resolveUserApprovalState(dbUser, metadata = {}) {
+  const profileCompleted = Boolean(
+    dbUser?.profile_completed ?? metadata?.profile_completed
+  );
+
+  // Graceful fallback only if migration 008 columns are not yet applied in DB.
+  const hasApprovalColumn = Boolean(
+    dbUser && Object.prototype.hasOwnProperty.call(dbUser, "approval_status")
+  );
+  const approvalStatus = hasApprovalColumn
+    ? dbUser.approval_status || "pending"
+    : profileCompleted
+      ? "approved"
+      : "pending";
+
+  return {
+    profileCompleted,
+    approvalStatus,
+    isApproved: profileCompleted && approvalStatus === "approved",
+    rejectionReason: dbUser?.rejection_reason || "",
+    approvedAt: dbUser?.approved_at || null,
+  };
+}
+
+/**
+ * Updates a user's admin approval status in `public.users`.
+ */
+export async function updateUserApprovalStatus(
+  adminSupabase,
+  userId,
+  { action, adminId = null, reason = "" }
+) {
+  const statusMap = {
+    approve: "approved",
+    reject: "rejected",
+    revoke: "pending",
+  };
+  const nextStatus = statusMap[action];
+  if (!nextStatus) {
+    throw new Error("Invalid approval action.");
+  }
+
+  const now = new Date().toISOString();
+  const patch = {
+    approval_status: nextStatus,
+    approved_by_admin_id: adminId || null,
+    approved_at: nextStatus === "approved" ? now : null,
+    rejection_reason: nextStatus === "rejected" ? reason || null : null,
+    ...(nextStatus !== "approved" ? { is_online: false } : {}),
+  };
+
+  const { data, error } = await adminSupabase
+    .from("users")
+    .update(patch)
+    .eq("id", userId)
+    .select("id, email, approval_status, approved_at, approved_by_admin_id, rejection_reason")
+    .maybeSingle();
+
+  if (error) {
+    if (isSchemaPendingError(error)) {
+      throw new Error(
+        "Approval columns missing. Run supabase/migrations/008_add_user_approval_status.sql in Supabase SQL Editor first."
+      );
+    }
+    throw new Error(error.message);
+  }
+
+  if (!data) {
+    return null;
+  }
+
+  return data;
+}

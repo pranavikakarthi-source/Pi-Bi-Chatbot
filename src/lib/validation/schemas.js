@@ -103,6 +103,13 @@ export const profileSetupSchema = z.object({
     ),
 });
 
+export const userApprovalSchema = z.object({
+  action: z.enum(["approve", "reject", "revoke"], {
+    error: "Invalid approval action.",
+  }),
+  reason: z.string().trim().max(300).optional().default(""),
+});
+
 export function getFirstZodError(result, fallback = "Invalid input provided.") {
   return result?.error?.issues?.[0]?.message || fallback;
 }

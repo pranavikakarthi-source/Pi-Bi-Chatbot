@@ -6,8 +6,8 @@ import {
   invalidateUserConversationCaches,
   setCachedJson,
 } from "@/lib/cache/redis";
+import { requireApprovedChatUser } from "@/lib/auth/chat-guard";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { createClient } from "@/lib/supabase/server";
 import { ensurePublicBucket } from "@/lib/supabase/storage";
 import {
   isChatSchemaPendingError,
@@ -68,15 +68,11 @@ async function uploadGroupAvatar(adminSupabase, groupId, file) {
 
 export async function GET(request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const auth = await requireApprovedChatUser();
+    if (!auth.ok) {
+      return auth.response;
     }
+    const { user } = auth;
 
     const { searchParams } = new URL(request.url);
     const offset = Math.max(0, Number(searchParams.get("offset") || 0) || 0);
@@ -126,15 +122,11 @@ export async function GET(request) {
 
 export async function POST(request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const auth = await requireApprovedChatUser();
+    if (!auth.ok) {
+      return auth.response;
     }
+    const { user } = auth;
 
     const contentType = request.headers.get("content-type") || "";
     let body = {};
@@ -381,15 +373,11 @@ export async function POST(request) {
 
 export async function PATCH(request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const auth = await requireApprovedChatUser();
+    if (!auth.ok) {
+      return auth.response;
     }
+    const { user } = auth;
 
     const formData = await request.formData();
     const conversationId = String(formData.get("conversationId") || "").trim();

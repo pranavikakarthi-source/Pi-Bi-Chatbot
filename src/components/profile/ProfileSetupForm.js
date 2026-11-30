@@ -186,7 +186,7 @@ export default function ProfileSetupForm({ initialProfile }) {
         return;
       }
 
-      router.push("/");
+      router.push(data?.redirectTo || "/pending-approval");
       router.refresh();
     } catch (err) {
       setErrorMessage(
@@ -199,7 +199,9 @@ export default function ProfileSetupForm({ initialProfile }) {
 
   function handleBack() {
     if (initialProfile?.profileCompleted) {
-      router.push("/");
+      router.push(
+        initialProfile?.approvalStatus === "approved" ? "/" : "/pending-approval"
+      );
     } else {
       router.back();
     }

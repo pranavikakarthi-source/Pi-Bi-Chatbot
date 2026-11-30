@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { syncUserRecord } from "@/lib/supabase/users";
+import {
+  resolveUserApprovalState,
+  syncUserRecord,
+} from "@/lib/supabase/users";
 import { getFirstZodError, loginSchema } from "@/lib/validation/schemas";
 
 export async function POST(request) {
@@ -35,14 +38,20 @@ export async function POST(request) {
       markOnline: true,
     });
 
-    const profileCompleted = Boolean(
-      syncResult.user?.profile_completed ??
-        data.user.user_metadata?.profile_completed
+    const accessState = resolveUserApprovalState(
+      syncResult.user,
+      data.user.user_metadata || {}
     );
+    const redirectTo = !accessState.profileCompleted
+      ? "/profile-setup"
+      : accessState.isApproved
+        ? "/"
+        : "/pending-approval";
 
     return NextResponse.json({
       ok: true,
-      redirectTo: profileCompleted ? "/" : "/profile-setup",
+      redirectTo,
+      approvalStatus: accessState.approvalStatus,
       user: {
         id: data.user.id,
         email: data.user.email,
