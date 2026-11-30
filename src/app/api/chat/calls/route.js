@@ -1,8 +1,13 @@
 import { NextResponse } from "next/server";
 import { requireApprovedChatUser } from "@/lib/auth/chat-guard";
+import { broadcastToRecipients } from "@/lib/chat/realtime";
 import { sendPushToRecipients } from "@/lib/notifications/push";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { isChatSchemaPendingError, listUserCallLogs } from "@/lib/supabase/chat";
+import {
+  isChatSchemaPendingError,
+  isUserParticipant,
+  listUserCallLogs,
+} from "@/lib/supabase/chat";
 
 export async function GET() {
   try {
@@ -43,8 +48,14 @@ export async function POST(request) {
     const callType = body?.callType === "video" ? "video" : "audio";
     const isGroup = Boolean(body?.isGroup);
     const title = body?.title ? String(body.title).trim().slice(0, 120) : null;
-    const calleeIds = Array.isArray(body?.calleeIds)
-      ? body.calleeIds.map((id) => String(id)).filter((id) => id && id !== user.id)
+    let calleeIds = Array.isArray(body?.calleeIds)
+      ? Array.from(
+          new Set(
+            body.calleeIds
+              .map((id) => String(id).trim())
+              .filter((id) => id && id !== user.id)
+          )
+        )
       : [];
 
     if (!callId || calleeIds.length === 0) {
@@ -55,6 +66,38 @@ export async function POST(request) {
     }
 
     const adminSupabase = createAdminClient();
+    const isRealConv =
+      Boolean(conversationId) &&
+      !String(conversationId).startsWith("direct:") &&
+      !String(conversationId).startsWith("group:");
+
+    if (isRealConv) {
+      const { isMember, chatTablesReady } = await isUserParticipant(
+        adminSupabase,
+        conversationId,
+        user.id
+      );
+      if (chatTablesReady && !isMember) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      if (chatTablesReady) {
+        const { data: memberRows } = await adminSupabase
+          .from("conversation_participants")
+          .select("user_id")
+          .eq("conversation_id", conversationId);
+
+        if (Array.isArray(memberRows) && memberRows.length > 0) {
+          const memberSet = new Set(memberRows.map((m) => m.user_id));
+          calleeIds = calleeIds.filter((id) => memberSet.has(id));
+          if (calleeIds.length === 0) {
+            return NextResponse.json(
+              { error: "No valid conversation participants to call." },
+              { status: 400 }
+            );
+          }
+        }
+      }
+    }
     const now = new Date().toISOString();
     const fallbackLog = {
       id: callId,
@@ -107,6 +150,34 @@ export async function POST(request) {
         : isGroup
           ? `${callerName} started a group voice call`
           : "Incoming voice call...";
+
+    const callerProfile = {
+      id: user.id,
+      email: user.email,
+      displayName: callerName,
+      username: meta.username || "",
+      avatarUrl: meta.avatar_url || "",
+    };
+
+    await broadcastToRecipients(
+      adminSupabase,
+      calleeIds,
+      "call_invite",
+      {
+        callId,
+        conversationId,
+        caller: callerProfile,
+        calleeIds,
+        participants: Array.isArray(body?.participants)
+          ? body.participants
+          : [callerProfile],
+        callType,
+        isGroup,
+        title: pushTitle,
+        avatarUrl: isGroup ? body?.avatarUrl || "" : meta.avatar_url || "",
+      },
+      user.id
+    ).catch(() => {});
 
     await sendPushToRecipients({
       adminSupabase,

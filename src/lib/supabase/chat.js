@@ -227,6 +227,10 @@ export async function isUserParticipant(adminSupabase, conversationId, userId) {
  * Fetches recent voice/video call logs for a given user.
  */
 export async function listUserCallLogs(adminSupabase, userId) {
+  if (!userId) {
+    return { callLogs: [], callTablesReady: true };
+  }
+
   const { data, error } = await adminSupabase
     .from("call_logs")
     .select("*")
@@ -241,7 +245,13 @@ export async function listUserCallLogs(adminSupabase, userId) {
     throw new Error(error.message);
   }
 
-  return { callLogs: data || [], callTablesReady: true };
+  const scopedLogs = (data || []).filter(
+    (row) =>
+      row?.caller_id === userId ||
+      (Array.isArray(row?.callee_ids) && row.callee_ids.includes(userId))
+  );
+
+  return { callLogs: scopedLogs, callTablesReady: true };
 }
 
 /**
