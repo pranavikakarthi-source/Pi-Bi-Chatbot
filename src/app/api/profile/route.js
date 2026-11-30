@@ -3,6 +3,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { ensurePublicBucket } from "@/lib/supabase/storage";
 import {
+  findExistingUserByPhone,
+  findExistingUserByUsername,
   getUserRecordById,
   resolveUserApprovalState,
   syncUserRecord,
@@ -91,6 +93,33 @@ export async function POST(request) {
     const avatarFile = formData.get("avatar");
 
     const adminSupabase = createAdminClient();
+
+    const [{ exists: phoneTaken }, { exists: usernameTaken }] =
+      await Promise.all([
+        findExistingUserByPhone(adminSupabase, phone, user.id),
+        findExistingUserByUsername(adminSupabase, username, user.id),
+      ]);
+
+    if (phoneTaken) {
+      return NextResponse.json(
+        {
+          error:
+            "This phone number is already registered with another account. Please sign in with your existing account.",
+        },
+        { status: 409 }
+      );
+    }
+
+    if (usernameTaken) {
+      return NextResponse.json(
+        {
+          error:
+            "This username is already taken. Please choose a different username.",
+        },
+        { status: 409 }
+      );
+    }
+
     let avatarUrl = user.user_metadata?.avatar_url ?? null;
 
     if (avatarFile && typeof avatarFile === "object" && avatarFile.size > 0) {

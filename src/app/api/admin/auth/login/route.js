@@ -5,12 +5,12 @@ import {
   createAdminSessionToken,
   getAdminCookieOptions,
 } from "@/lib/auth/admin";
-import { getFirstZodError, loginSchema } from "@/lib/validation/schemas";
+import { adminLoginSchema, getFirstZodError } from "@/lib/validation/schemas";
 
 export async function POST(request) {
   try {
     const body = await request.json();
-    const parsed = loginSchema.safeParse({
+    const parsed = adminLoginSchema.safeParse({
       email: body?.email,
       password: body?.password,
     });

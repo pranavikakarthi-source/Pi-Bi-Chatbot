@@ -9,22 +9,8 @@ import {
   OTP_EXPIRY_MS,
   signSessionPayload,
 } from "@/lib/auth/otp";
+import { findExistingUserByEmail } from "@/lib/supabase/users";
 import { getFirstZodError, sendOtpSchema } from "@/lib/validation/schemas";
-
-async function isEmailRegistered(adminSupabase, targetEmail) {
-  const { data, error } = await adminSupabase.auth.admin.listUsers({
-    page: 1,
-    perPage: 1000,
-  });
-
-  if (error || !data?.users) {
-    return false;
-  }
-
-  return data.users.some(
-    (user) => user.email?.toLowerCase() === targetEmail
-  );
-}
 
 export async function POST(request) {
   try {
@@ -33,7 +19,12 @@ export async function POST(request) {
 
     if (!parsed.success) {
       return NextResponse.json(
-        { error: getFirstZodError(parsed, "Please enter a valid email address.") },
+        {
+          error: getFirstZodError(
+            parsed,
+            "Please enter a valid @gmail.com email address."
+          ),
+        },
         { status: 400 }
       );
     }
@@ -41,11 +32,17 @@ export async function POST(request) {
     const normalizedEmail = parsed.data.email;
 
     const adminSupabase = createAdminClient();
-    const alreadyExists = await isEmailRegistered(adminSupabase, normalizedEmail);
+    const { exists: alreadyExists } = await findExistingUserByEmail(
+      adminSupabase,
+      normalizedEmail
+    );
 
     if (alreadyExists) {
       return NextResponse.json(
-        { error: "An account with this email already exists. Please login instead." },
+        {
+          error:
+            "This Gmail account is already registered. Please login instead.",
+        },
         { status: 409 }
       );
     }

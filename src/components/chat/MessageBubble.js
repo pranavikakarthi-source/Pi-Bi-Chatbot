@@ -95,6 +95,26 @@ function MessageTickIcon({ status }) {
   );
 }
 
+function DeletedBubbleIcon({ isMine }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`h-4 w-4 shrink-0 ${
+        isMine ? "text-white/75" : "text-neutral-400 dark:text-neutral-400"
+      }`}
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9" />
+      <line x1="5.7" y1="5.7" x2="18.3" y2="18.3" />
+    </svg>
+  );
+}
+
 export default function MessageBubble({
   message,
   isMine,
@@ -102,13 +122,40 @@ export default function MessageBubble({
   senderProfile,
   receiptStatus = "sent",
   accentColor = "",
+  onRequestDelete = null,
 }) {
   const senderName =
     senderProfile?.displayName || senderProfile?.email || "User";
+  const isDeletedForEveryone = Boolean(message?.deleted_for_everyone_at);
+
+  const deleteTriggerButton = onRequestDelete ? (
+    <button
+      type="button"
+      onClick={() => onRequestDelete(message)}
+      aria-label="Delete message options"
+      title="Delete message"
+      className="h-7 w-7 shrink-0 rounded-full flex items-center justify-center text-neutral-500 dark:text-neutral-400 opacity-60 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10 focus:opacity-100 transition cursor-pointer"
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="h-3.5 w-3.5"
+      >
+        <path d="M3 6h18" />
+        <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+        <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+      </svg>
+    </button>
+  ) : null;
 
   return (
     <div
-      className={`flex items-end gap-2 ${
+      className={`group flex items-end gap-1.5 ${
         isMine ? "justify-end" : "justify-start"
       }`}
     >
@@ -119,6 +166,8 @@ export default function MessageBubble({
           size="sm"
         />
       )}
+
+      {isMine && deleteTriggerButton}
 
       <div
         className={`max-w-[78%] sm:max-w-[66%] rounded-2xl px-3.5 py-2.5 shadow-2xs ${
@@ -131,12 +180,29 @@ export default function MessageBubble({
         }
       >
         {!isMine && isGroup && (
-          <p className="mb-1 text-[11px] font-semibold text-[#2b8c98] dark:text-[#4eb8c7]">
-            {senderName}
-          </p>
+          <div className="mb-1 flex items-center justify-between gap-3">
+            <p className="text-[11px] font-semibold text-[#2b8c98] dark:text-[#4eb8c7] truncate">
+              {senderName}
+            </p>
+          </div>
         )}
 
-        {message.message_type === "image" && message.media_url && (
+        {isDeletedForEveryone ? (
+          <div className="flex items-center gap-2 py-0.5">
+            <DeletedBubbleIcon isMine={isMine} />
+            <p
+              className={`text-[14px] italic ${
+                isMine
+                  ? "text-white/85"
+                  : "text-neutral-500 dark:text-neutral-300/80"
+              }`}
+            >
+              {isMine ? "You deleted this message" : "This message was deleted"}
+            </p>
+          </div>
+        ) : (
+          <>
+            {message.message_type === "image" && message.media_url && (
           <a
             href={message.media_url}
             target="_blank"
@@ -235,6 +301,8 @@ export default function MessageBubble({
             )}
           </p>
         )}
+          </>
+        )}
 
         <div
           className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
@@ -244,9 +312,13 @@ export default function MessageBubble({
           }`}
         >
           <span>{formatMessageTime(message.created_at)}</span>
-          {isMine && <MessageTickIcon status={receiptStatus} />}
+          {isMine && !isDeletedForEveryone && (
+            <MessageTickIcon status={receiptStatus} />
+          )}
         </div>
       </div>
+
+      {!isMine && deleteTriggerButton}
     </div>
   );
 }

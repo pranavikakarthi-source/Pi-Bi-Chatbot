@@ -1,3 +1,8 @@
+import {
+  dedupeDirectConversations,
+  dedupeUsersByIdentity,
+  isMessageDeletedForUser,
+} from "@/lib/chat/realtime";
 import { createAdminClient } from "./admin";
 
 const PENDING_SCHEMA_CODES = new Set(["PGRST205", "PGRST204", "42501"]);
@@ -73,11 +78,15 @@ export async function listAllChatUsers(
     dbRows.forEach((row) => dbMap.set(row.id, row));
   }
 
-  return (authList?.users || [])
+  const profiles = (authList?.users || [])
     .filter((u) => Boolean(u.email))
     .map((authUser) => mapAuthUserToProfile(authUser, dbMap.get(authUser.id)))
-    .filter((u) => (!approvedOnly ? true : u.profileCompleted && u.approvalStatus === "approved"))
-    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+    .filter((u) =>
+      !approvedOnly ? true : u.profileCompleted && u.approvalStatus === "approved"
+    );
+
+  const finalProfiles = approvedOnly ? dedupeUsersByIdentity(profiles) : profiles;
+  return finalProfiles.sort((a, b) => a.displayName.localeCompare(b.displayName));
 }
 
 /**
@@ -119,13 +128,14 @@ export async function listUserConversations(
     };
   }
 
-  // Fetch limit + 1 rows to know whether more pages remain.
+  // Fetch bounded batch so duplicate direct rows can be merged cleanly before paginating.
+  const fetchWindowEnd = Math.min(200, safeOffset + safeLimit * 3 + 10);
   const { data: rawConvs, error: convErr } = await adminSupabase
     .from("conversations")
     .select("*")
     .in("id", conversationIds)
     .order("last_message_at", { ascending: false })
-    .range(safeOffset, safeOffset + safeLimit);
+    .range(0, fetchWindowEnd);
 
   if (convErr) {
     if (isChatSchemaPendingError(convErr)) {
@@ -140,11 +150,9 @@ export async function listUserConversations(
   }
 
   const allFetched = rawConvs || [];
-  const hasMore = allFetched.length > safeLimit;
-  const pageConvs = allFetched.slice(0, safeLimit);
-  const pageConvIds = pageConvs.map((c) => c.id);
+  const allFetchedIds = allFetched.map((c) => c.id);
 
-  if (pageConvIds.length === 0) {
+  if (allFetchedIds.length === 0) {
     return {
       conversations: [],
       chatTablesReady: true,
@@ -157,13 +165,13 @@ export async function listUserConversations(
     adminSupabase
       .from("conversation_participants")
       .select("*")
-      .in("conversation_id", pageConvIds),
+      .in("conversation_id", allFetchedIds),
     adminSupabase
       .from("messages")
       .select("*")
-      .in("conversation_id", pageConvIds)
+      .in("conversation_id", allFetchedIds)
       .order("created_at", { ascending: false })
-      .limit(Math.max(40, pageConvIds.length * 4)),
+      .limit(Math.max(80, allFetchedIds.length * 6)),
   ]);
 
   const participantsByConv = new Map();
@@ -178,21 +186,28 @@ export async function listUserConversations(
 
   const lastMessageByConv = new Map();
   (msgRes.data || []).forEach((msg) => {
+    if (isMessageDeletedForUser(msg, userId)) return;
     if (!lastMessageByConv.has(msg.conversation_id)) {
       lastMessageByConv.set(msg.conversation_id, msg);
     }
   });
 
-  const conversations = pageConvs.map((conv) => ({
-    id: conv.id,
-    type: conv.type,
-    name: conv.name,
-    avatarUrl: conv.avatar_url,
-    createdBy: conv.created_by,
-    lastMessageAt: conv.last_message_at,
-    participants: participantsByConv.get(conv.id) || [],
-    lastMessage: lastMessageByConv.get(conv.id) || null,
-  }));
+  const hydratedAll = dedupeDirectConversations(
+    allFetched.map((conv) => ({
+      id: conv.id,
+      type: conv.type,
+      name: conv.name,
+      avatarUrl: conv.avatar_url,
+      createdBy: conv.created_by,
+      lastMessageAt: conv.last_message_at,
+      participants: participantsByConv.get(conv.id) || [],
+      lastMessage: lastMessageByConv.get(conv.id) || null,
+    })),
+    userId
+  );
+
+  const conversations = hydratedAll.slice(safeOffset, safeOffset + safeLimit);
+  const hasMore = hydratedAll.length > safeOffset + safeLimit;
 
   return {
     conversations,
@@ -261,16 +276,17 @@ export async function listUserCallLogs(adminSupabase, userId) {
 export async function listConversationMessages(
   adminSupabase,
   conversationId,
-  { limit = 10, before = null } = {}
+  { limit = 10, before = null, userId = null } = {}
 ) {
   const safeLimit = Math.max(1, Math.min(25, Number(limit) || 10));
+  const fetchLimit = Math.min(60, safeLimit * 3 + 1);
 
   let query = adminSupabase
     .from("messages")
     .select("*")
     .eq("conversation_id", conversationId)
     .order("created_at", { ascending: false })
-    .limit(safeLimit + 1);
+    .limit(fetchLimit);
 
   if (before) {
     query = query.lt("created_at", before);
@@ -284,9 +300,11 @@ export async function listConversationMessages(
     throw new Error(error.message);
   }
 
-  const rows = data || [];
-  const hasMore = rows.length > safeLimit;
-  const pageMessages = rows.slice(0, safeLimit).reverse();
+  const visibleRows = (data || []).filter(
+    (msg) => !isMessageDeletedForUser(msg, userId)
+  );
+  const hasMore = visibleRows.length > safeLimit;
+  const pageMessages = visibleRows.slice(0, safeLimit).reverse();
   const nextBefore = pageMessages[0]?.created_at || null;
 
   return { messages: pageMessages, hasMore, nextBefore };

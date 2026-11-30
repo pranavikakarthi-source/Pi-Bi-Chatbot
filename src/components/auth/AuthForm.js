@@ -127,7 +127,7 @@ export default function AuthForm() {
               required
               value={email}
               onChange={(e) => setEmailInput(e.target.value)}
-              placeholder="yourname@mail.com"
+              placeholder="yourname@gmail.com"
               className="w-full h-[48px] rounded-full bg-[#f7f7f7] dark:bg-[#111b21] border border-[#e5e5e5] dark:border-neutral-700 px-5 text-[14px] text-[#111111] dark:text-neutral-100 placeholder:text-[#8c8c8c] dark:placeholder:text-neutral-500 outline-none transition focus:border-[#b3b3b3] focus:bg-white dark:focus:bg-[#162229]"
             />
           </div>

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { hasAdminAccessForChatUser } from "@/lib/auth/admin";
 import { requireApprovedChatUser } from "@/lib/auth/chat-guard";
+import { dedupeDirectConversations } from "@/lib/chat/realtime";
 import {
   getCachedNewChats,
   getConvsPageCacheKey,
@@ -52,10 +53,13 @@ export async function GET() {
     await setCachedJson(getConvsPageCacheKey(user.id, 0, 10), convPage, 45);
 
     const seenIds = new Set(convPage.conversations.map((c) => c.id));
-    const mergedConversations = [
-      ...convPage.conversations,
-      ...cachedNewChats.filter((c) => c?.id && !seenIds.has(c.id)),
-    ].slice(0, 10);
+    const mergedConversations = dedupeDirectConversations(
+      [
+        ...convPage.conversations,
+        ...cachedNewChats.filter((c) => c?.id && !seenIds.has(c.id)),
+      ],
+      user.id
+    ).slice(0, 10);
 
     return NextResponse.json({
       ok: true,

@@ -1,7 +1,8 @@
 import { z } from "zod";
 
 export const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-export const PHONE_REGEX = /^\d{10}$/;
+export const GMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@gmail\.com$/i;
+export const PHONE_REGEX = /^[6-9]\d{9}$/;
 export const USERNAME_REGEX = /^[a-zA-Z0-9_.]{3,30}$/;
 export const OTP_REGEX = /^\d{6}$/;
 export const DOB_REGEX = /^(\d{2})-(\d{2})-(\d{4})$/;
@@ -27,15 +28,31 @@ export function isValidCalendarDob(value) {
 }
 
 export const emailSchema = z
+  .string({ error: "Please enter a valid @gmail.com email address." })
+  .trim()
+  .toLowerCase()
+  .regex(GMAIL_REGEX, "Please enter a valid @gmail.com email address.");
+
+export const adminEmailSchema = z
   .string({ error: "Please enter a valid email address." })
   .trim()
   .toLowerCase()
   .regex(EMAIL_REGEX, "Please enter a valid email address.");
 
 export const phoneSchema = z
-  .string({ error: "Phone number must be exactly 10 digits." })
+  .string({
+    error:
+      "Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9).",
+  })
   .trim()
-  .regex(PHONE_REGEX, "Phone number must be exactly 10 digits.");
+  .regex(
+    PHONE_REGEX,
+    "Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9)."
+  )
+  .refine(
+    (val) => !/^(\d)\1{9}$/.test(val),
+    "Please enter a valid Indian mobile number."
+  );
 
 export const usernameSchema = z
   .string({ error: "Username is required." })
@@ -52,6 +69,13 @@ export const otpSchema = z
 
 export const loginSchema = z.object({
   email: emailSchema,
+  password: z
+    .string({ error: "Password is required." })
+    .min(1, "Password is required."),
+});
+
+export const adminLoginSchema = z.object({
+  email: adminEmailSchema,
   password: z
     .string({ error: "Password is required." })
     .min(1, "Password is required."),
@@ -109,6 +133,30 @@ export const userApprovalSchema = z.object({
   }),
   reason: z.string().trim().max(300).optional().default(""),
 });
+
+export const deleteMessageSchema = z.object({
+  messageId: z.string().trim().min(1, "Message ID is required."),
+  mode: z.enum(["me", "everyone"], {
+    error: "Delete mode must be 'me' or 'everyone'.",
+  }),
+});
+
+export const chatPreferenceSchema = z
+  .object({
+    conversationId: z.string().trim().min(1, "Conversation ID is required."),
+    isPinned: z.boolean().optional(),
+    isFavourite: z.boolean().optional(),
+    isUnread: z.boolean().optional(),
+    mutedUntil: z.string().datetime({ offset: true }).nullable().optional(),
+  })
+  .refine(
+    (val) =>
+      val.isPinned !== undefined ||
+      val.isFavourite !== undefined ||
+      val.isUnread !== undefined ||
+      val.mutedUntil !== undefined,
+    { message: "At least one preference field is required." }
+  );
 
 export function getFirstZodError(result, fallback = "Invalid input provided.") {
   return result?.error?.issues?.[0]?.message || fallback;

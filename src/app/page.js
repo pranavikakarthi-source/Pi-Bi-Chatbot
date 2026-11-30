@@ -11,6 +11,7 @@ import {
   listUserConversations,
 } from "@/lib/supabase/chat";
 import { hasAdminAccessForChatUser } from "@/lib/auth/admin";
+import { dedupeDirectConversations } from "@/lib/chat/realtime";
 import { createClient } from "@/lib/supabase/server";
 import {
   getUserRecordById,
@@ -78,10 +79,13 @@ async function AuthenticatedChatApp() {
   ]);
 
   const seenConvIds = new Set(convPage.conversations.map((c) => c.id));
-  const conversations = [
-    ...convPage.conversations,
-    ...cachedNewChats.filter((c) => c?.id && !seenConvIds.has(c.id)),
-  ].slice(0, 10);
+  const conversations = dedupeDirectConversations(
+    [
+      ...convPage.conversations,
+      ...cachedNewChats.filter((c) => c?.id && !seenConvIds.has(c.id)),
+    ],
+    user.id
+  ).slice(0, 10);
   const chatTablesReady = convPage.chatTablesReady;
 
   let initialMessages = [];
@@ -90,7 +94,7 @@ async function AuthenticatedChatApp() {
     const firstMsgPage = await listConversationMessages(
       adminSupabase,
       conversations[0].id,
-      { limit: 10 }
+      { limit: 10, userId: user.id }
     );
     initialMessages = firstMsgPage.messages;
     initialHasMoreMessages = firstMsgPage.hasMore;

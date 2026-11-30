@@ -2,7 +2,10 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
-import { syncUserRecord } from "@/lib/supabase/users";
+import {
+  findExistingUserByEmail,
+  syncUserRecord,
+} from "@/lib/supabase/users";
 import {
   VERIFIED_COOKIE_NAME,
   verifySignedSessionToken,
@@ -38,6 +41,20 @@ export async function POST(request) {
     }
 
     const adminSupabase = createAdminClient();
+    const { exists: alreadyRegistered } = await findExistingUserByEmail(
+      adminSupabase,
+      payload.email
+    );
+    if (alreadyRegistered) {
+      return NextResponse.json(
+        {
+          error:
+            "This Gmail account is already registered. Please login instead.",
+        },
+        { status: 409 }
+      );
+    }
+
     const { data: createdData, error: createError } =
       await adminSupabase.auth.admin.createUser({
         email: payload.email,

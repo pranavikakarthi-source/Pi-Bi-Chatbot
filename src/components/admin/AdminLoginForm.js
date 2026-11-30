@@ -5,7 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AuthBoxShell from "@/components/auth/AuthBoxShell";
 import EyeIcon from "@/components/auth/EyeIcon";
-import { getFirstZodError, loginSchema } from "@/lib/validation/schemas";
+import {
+  adminLoginSchema,
+  getFirstZodError,
+} from "@/lib/validation/schemas";
 
 export default function AdminLoginForm() {
   const router = useRouter();
@@ -19,7 +22,7 @@ export default function AdminLoginForm() {
     event.preventDefault();
     setErrorMessage("");
 
-    const parsed = loginSchema.safeParse({ email, password });
+    const parsed = adminLoginSchema.safeParse({ email, password });
     if (!parsed.success) {
       setErrorMessage(
         getFirstZodError(parsed, "Please enter a valid admin email and password.")

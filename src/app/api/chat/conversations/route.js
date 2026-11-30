@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { dedupeDirectConversations } from "@/lib/chat/realtime";
 import {
   cacheNewChatForUsers,
   getCachedJson,
@@ -87,6 +88,10 @@ export async function GET(request) {
       return NextResponse.json({
         ok: true,
         ...cachedPage,
+        conversations: dedupeDirectConversations(
+          cachedPage.conversations || [],
+          user.id
+        ),
         cached: true,
       });
     }
@@ -169,14 +174,13 @@ export async function POST(request) {
         );
       }
 
-      const { conversations, chatTablesReady } = await listUserConversations(
-        adminSupabase,
-        user.id,
-        usersById,
-        { offset: 0, limit: 25 }
-      );
+      // Check across ALL direct conversations in DB (not just top 25) to prevent duplicates.
+      const { data: myPartRows, error: myPartErr } = await adminSupabase
+        .from("conversation_participants")
+        .select("conversation_id")
+        .eq("user_id", user.id);
 
-      if (!chatTablesReady) {
+      if (myPartErr && isChatSchemaPendingError(myPartErr)) {
         return NextResponse.json(
           {
             error:
@@ -186,12 +190,56 @@ export async function POST(request) {
         );
       }
 
-      const existingDirect = conversations.find(
-        (conv) =>
-          conv.type === "direct" &&
-          conv.participants.length === 2 &&
-          conv.participants.some((p) => p.id === targetUserId)
-      );
+      const myConvIds = (myPartRows || []).map((r) => r.conversation_id);
+      let existingDirect = null;
+
+      if (myConvIds.length > 0) {
+        const { data: sharedRows } = await adminSupabase
+          .from("conversation_participants")
+          .select("conversation_id")
+          .eq("user_id", targetUserId)
+          .in("conversation_id", myConvIds);
+
+        const sharedIds = (sharedRows || []).map((r) => r.conversation_id);
+        if (sharedIds.length > 0) {
+          const { data: matchedDirects } = await adminSupabase
+            .from("conversations")
+            .select("*")
+            .in("id", sharedIds)
+            .eq("type", "direct")
+            .order("last_message_at", { ascending: false })
+            .limit(1);
+
+          const matched = matchedDirects?.[0];
+          if (matched) {
+            const { data: lastMsgRows } = await adminSupabase
+              .from("messages")
+              .select("*")
+              .eq("conversation_id", matched.id)
+              .order("created_at", { ascending: false })
+              .limit(10);
+
+            const visibleLast = (lastMsgRows || []).find(
+              (m) =>
+                !Array.isArray(m.deleted_for_user_ids) ||
+                !m.deleted_for_user_ids.includes(user.id)
+            );
+
+            existingDirect = {
+              id: matched.id,
+              type: "direct",
+              name: null,
+              avatarUrl: null,
+              createdBy: matched.created_by,
+              lastMessageAt: matched.last_message_at,
+              participants: [usersById.get(user.id), usersById.get(targetUserId)].filter(
+                Boolean
+              ),
+              lastMessage: visibleLast || null,
+            };
+          }
+        }
+      }
 
       if (existingDirect) {
         return NextResponse.json({

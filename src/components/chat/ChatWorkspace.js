@@ -12,12 +12,20 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import {
   broadcastToRecipients,
+  dedupeDirectConversations,
+  dedupeUsersByIdentity,
   extractRecipientIds,
+  filterConversationsWithPreferences,
   filterUserCallLogs,
   getUserEventsChannelName,
   isCallParticipant,
   isConversationMember,
+  isConversationMuted,
+  isMessageDeletedForUser,
 } from "@/lib/chat/realtime";
+import ChatContextMenu from "./ChatContextMenu";
+import DeleteMessageModal from "./DeleteMessageModal";
+import EmojiPickerPopover from "./EmojiPickerPopover";
 import {
   isElectronRuntime,
   playNotificationChime,
@@ -107,8 +115,13 @@ function formatRelativeTime(isoString) {
   return date.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
-function formatMessagePreview(message) {
+function formatMessagePreview(message, currentUserId = null) {
   if (!message) return "Tap to start chatting";
+  if (message.deleted_for_everyone_at) {
+    return message.sender_id === currentUserId
+      ? "🚫 You deleted this message"
+      : "🚫 This message was deleted";
+  }
   if (message.message_type === "image") {
     return message.content ? `📷 ${message.content}` : "📷 Photo";
   }
@@ -161,8 +174,10 @@ export default function ChatWorkspace({
   initialNextConversationsOffset = 10,
 }) {
   const [currentUser, setCurrentUser] = useState(initialCurrentUser);
-  const [users, setUsers] = useState(initialUsers);
-  const [conversations, setConversations] = useState(initialConversations);
+  const [users, setUsers] = useState(() => dedupeUsersByIdentity(initialUsers));
+  const [conversations, setConversations] = useState(() =>
+    dedupeDirectConversations(initialConversations, initialCurrentUser?.id)
+  );
   const [hasMoreConversations, setHasMoreConversations] = useState(
     initialHasMoreConversations
   );
@@ -192,8 +207,10 @@ export default function ChatWorkspace({
   const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
   const messagesScrollRef = useRef(null);
 
-  const [filterTab, setFilterTab] = useState("all"); // "all" | "direct" | "group" | "calls"
+  const [filterTab, setFilterTab] = useState("all"); // "all" | "unread" | "favourites" | "direct" | "group" | "calls"
   const [searchQuery, setSearchQuery] = useState("");
+  const [chatPrefs, setChatPrefs] = useState({});
+  const [chatContextMenu, setChatContextMenu] = useState(null);
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
   const [isInfoDrawerOpen, setIsInfoDrawerOpen] = useState(false);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
@@ -275,24 +292,40 @@ export default function ChatWorkspace({
 
   const [draftText, setDraftText] = useState("");
   const [isAttachmentOpen, setIsAttachmentOpen] = useState(false);
+  const [isEmojiOpen, setIsEmojiOpen] = useState(false);
+  const [recentEmojis, setRecentEmojis] = useState([
+    "😂",
+    "💫",
+    "❤️",
+    "🤝",
+    "🥲",
+    "😜",
+  ]);
   const [pendingAttachment, setPendingAttachment] = useState(null); // { file, type, previewUrl }
   const [isSending, setIsSending] = useState(false);
   const [chatError, setChatError] = useState("");
+  const [deleteTargetMessage, setDeleteTargetMessage] = useState(null);
+  const [isDeletingMessage, setIsDeletingMessage] = useState(false);
+  const [deleteMessageError, setDeleteMessageError] = useState("");
 
   const photoInputRef = useRef(null);
   const videoInputRef = useRef(null);
   const docInputRef = useRef(null);
+  const draftInputRef = useRef(null);
+  const emojiAreaRef = useRef(null);
   const messagesEndRef = useRef(null);
 
   const supabaseClientRef = useRef(null);
   const activeConversationIdRef = useRef(activeConversationId);
   const conversationsRef = useRef(conversations);
+  const chatPrefsRef = useRef(chatPrefs);
   const notifiedMsgIdsRef = useRef(new Set());
   const handledCallInvitesRef = useRef(new Set());
   const toastTimerRef = useRef(null);
   const lastTypingSentAtRef = useRef(0);
   const typingStopTimerRef = useRef(null);
   const typingExpireTimersRef = useRef(new Map());
+  const pendingDirectChatPeersRef = useRef(new Set());
 
   useEffect(() => {
     activeConversationIdRef.current = activeConversationId;
@@ -301,6 +334,81 @@ export default function ChatWorkspace({
   useEffect(() => {
     conversationsRef.current = conversations;
   }, [conversations]);
+
+  useEffect(() => {
+    chatPrefsRef.current = chatPrefs;
+  }, [chatPrefs]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const prefStorageKey = `pingme_chat_prefs_${currentUser.id}`;
+    const emojiStorageKey = `pingme_recent_emojis_${currentUser.id}`;
+
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      try {
+        const storedPrefs = window.localStorage.getItem(prefStorageKey);
+        if (storedPrefs) {
+          const parsed = JSON.parse(storedPrefs);
+          if (parsed && typeof parsed === "object") {
+            setChatPrefs(parsed);
+          }
+        }
+      } catch {
+        // Ignore storage read errors.
+      }
+      try {
+        const storedEmojis = window.localStorage.getItem(emojiStorageKey);
+        if (storedEmojis) {
+          const parsed = JSON.parse(storedEmojis);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setRecentEmojis(parsed);
+          }
+        }
+      } catch {
+        // Ignore storage read errors.
+      }
+    });
+
+    fetch("/api/chat/preferences", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !Array.isArray(data?.preferences)) return;
+        setChatPrefs((prev) => {
+          const merged = { ...prev };
+          for (const pref of data.preferences) {
+            if (pref?.conversationId) {
+              merged[pref.conversationId] = {
+                ...merged[pref.conversationId],
+                ...pref,
+              };
+            }
+          }
+          try {
+            window.localStorage.setItem(prefStorageKey, JSON.stringify(merged));
+          } catch {
+            // Ignore storage quota errors.
+          }
+          return merged;
+        });
+      })
+      .catch(() => { });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser.id]);
+
+  useEffect(() => {
+    if (!isEmojiOpen) return undefined;
+    function handleOutsideEmojiClick(event) {
+      if (emojiAreaRef.current && !emojiAreaRef.current.contains(event.target)) {
+        setIsEmojiOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutsideEmojiClick);
+    return () => document.removeEventListener("mousedown", handleOutsideEmojiClick);
+  }, [isEmojiOpen]);
 
   const usersById = useMemo(() => {
     const map = new Map();
@@ -340,12 +448,15 @@ export default function ChatWorkspace({
         const key = `pingme_new_chats_${currentUser.id}`;
         const raw = window.localStorage.getItem(key);
         const existing = raw ? JSON.parse(raw) : [];
-        const updated = [
-          conv,
-          ...(Array.isArray(existing) ? existing : []).filter(
-            (c) => c?.id !== conv.id
-          ),
-        ].slice(0, 20);
+        const updated = dedupeDirectConversations(
+          [
+            conv,
+            ...(Array.isArray(existing) ? existing : []).filter(
+              (c) => c?.id !== conv.id
+            ),
+          ],
+          currentUser.id
+        ).slice(0, 20);
         window.localStorage.setItem(key, JSON.stringify(updated));
       } catch {
         // Ignore storage errors.
@@ -360,16 +471,22 @@ export default function ChatWorkspace({
     Promise.resolve().then(() => {
       if (cancelled) return;
       try {
-        const raw = window.localStorage.getItem(
-          `pingme_new_chats_${currentUser.id}`
-        );
+        const key = `pingme_new_chats_${currentUser.id}`;
+        const raw = window.localStorage.getItem(key);
         if (!raw) return;
-        const cached = JSON.parse(raw);
-        if (!Array.isArray(cached) || cached.length === 0) return;
+        const parsed = JSON.parse(raw);
+        const cached = dedupeDirectConversations(
+          Array.isArray(parsed) ? parsed : [],
+          currentUser.id
+        );
+        window.localStorage.setItem(key, JSON.stringify(cached));
+        if (cached.length === 0) return;
         setConversations((prev) => {
           const seen = new Set(prev.map((c) => c.id));
           const additions = cached.filter((c) => c?.id && !seen.has(c.id));
-          return additions.length > 0 ? [...additions, ...prev] : prev;
+          return additions.length > 0
+            ? dedupeDirectConversations([...additions, ...prev], currentUser.id)
+            : prev;
         });
       } catch {
         // Ignore malformed cache.
@@ -395,7 +512,10 @@ export default function ChatWorkspace({
           const additions = data.conversations.filter(
             (c) => c?.id && !seen.has(c.id)
           );
-          return [...prev, ...additions];
+          return dedupeDirectConversations(
+            [...prev, ...additions],
+            currentUser.id
+          );
         });
         setHasMoreConversations(Boolean(data.hasMore));
         setNextConversationsOffset(
@@ -408,7 +528,7 @@ export default function ChatWorkspace({
     } finally {
       setIsLoadingMoreConvs(false);
     }
-  }, [hasMoreConversations, isLoadingMoreConvs, nextConversationsOffset]);
+  }, [currentUser.id, hasMoreConversations, isLoadingMoreConvs, nextConversationsOffset]);
 
   const refreshBootstrap = useCallback(async () => {
     try {
@@ -416,12 +536,16 @@ export default function ChatWorkspace({
       if (!res.ok) return;
       const data = await res.json();
       if (data.currentUser) setCurrentUser(data.currentUser);
-      if (Array.isArray(data.users)) setUsers(data.users);
+      if (Array.isArray(data.users)) setUsers(dedupeUsersByIdentity(data.users));
       if (Array.isArray(data.conversations)) {
+        const uid = data.currentUser?.id || currentUser.id;
         setConversations((prev) => {
           const incomingIds = new Set(data.conversations.map((c) => c.id));
           const extraLoaded = prev.filter((c) => !incomingIds.has(c.id));
-          return [...data.conversations, ...extraLoaded];
+          return dedupeDirectConversations(
+            [...data.conversations, ...extraLoaded],
+            uid
+          );
         });
       }
       if (typeof data.hasMoreConversations === "boolean") {
@@ -640,6 +764,69 @@ export default function ChatWorkspace({
     };
   }, [loadMessages]);
 
+  const updateConversationPreference = useCallback(
+    async (conversationId, patch) => {
+      if (!conversationId) return;
+      const nowIso = new Date().toISOString();
+      const storageKey = `pingme_chat_prefs_${currentUser.id}`;
+
+      setChatPrefs((prev) => {
+        const current = prev[conversationId] || {};
+        const nextEntry = {
+          conversationId,
+          isPinned:
+            patch.isPinned !== undefined
+              ? Boolean(patch.isPinned)
+              : Boolean(current.isPinned),
+          pinnedAt:
+            patch.isPinned !== undefined
+              ? patch.isPinned
+                ? nowIso
+                : null
+              : current.pinnedAt || null,
+          isFavourite:
+            patch.isFavourite !== undefined
+              ? Boolean(patch.isFavourite)
+              : Boolean(current.isFavourite),
+          isUnread:
+            patch.isUnread !== undefined
+              ? Boolean(patch.isUnread)
+              : Boolean(current.isUnread),
+          mutedUntil:
+            patch.mutedUntil !== undefined
+              ? patch.mutedUntil
+              : current.mutedUntil ?? null,
+          updatedAt: nowIso,
+        };
+        const nextMap = { ...prev, [conversationId]: nextEntry };
+        try {
+          window.localStorage.setItem(storageKey, JSON.stringify(nextMap));
+        } catch {
+          // Ignore storage quota errors.
+        }
+        return nextMap;
+      });
+
+      if (
+        String(conversationId).startsWith("direct:") ||
+        String(conversationId).startsWith("group:")
+      ) {
+        return;
+      }
+
+      try {
+        await fetch("/api/chat/preferences", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ conversationId, ...patch }),
+        });
+      } catch {
+        // Optimistic localStorage state already saved.
+      }
+    },
+    [currentUser.id]
+  );
+
   const notifyIncomingMessage = useCallback(
     (msg, { allowMembershipIds = null } = {}) => {
       if (!msg?.id || !msg?.conversation_id || msg.sender_id === currentUser.id) {
@@ -664,8 +851,22 @@ export default function ChatWorkspace({
         document.visibilityState === "visible" &&
         document.hasFocus();
 
+      const muted = isConversationMuted(
+        chatPrefsRef.current[msg.conversation_id]
+      );
+
       if (isCurrentlyViewing) {
-        playNotificationChime();
+        if (!muted) {
+          playNotificationChime();
+        }
+        return;
+      }
+
+      if (!chatPrefsRef.current[msg.conversation_id]?.isUnread) {
+        updateConversationPreference(msg.conversation_id, { isUnread: true });
+      }
+
+      if (muted) {
         return;
       }
 
@@ -703,11 +904,12 @@ export default function ChatWorkspace({
         conversationId: msg.conversation_id,
         onSelectConversation: (convId) => {
           setActiveConversationId(convId);
+          updateConversationPreference(convId, { isUnread: false });
           loadMessages(convId);
         },
       });
     },
-    [currentUser.id, loadMessages, usersById]
+    [currentUser.id, loadMessages, updateConversationPreference, usersById]
   );
 
   async function handleEnableNotifications() {
@@ -779,7 +981,7 @@ export default function ChatWorkspace({
           supabase.realtime.setAuth(data.session.access_token);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
 
     const {
       data: { subscription: authSub },
@@ -1085,6 +1287,41 @@ export default function ChatWorkspace({
           refreshBootstrapRef.current?.();
         }
       })
+      .on("broadcast", { event: "message_deleted" }, ({ payload }) => {
+        const updatedMsg = payload?.message;
+        if (
+          payload?.mode !== "everyone" ||
+          !updatedMsg?.id ||
+          !updatedMsg?.conversation_id ||
+          !isConversationMember(
+            conversationsRef.current,
+            updatedMsg.conversation_id,
+            currentUser.id
+          )
+        ) {
+          return;
+        }
+
+        setMessagesByConv((prev) => {
+          const existing = prev[updatedMsg.conversation_id];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [updatedMsg.conversation_id]: existing.map((item) =>
+              item.id === updatedMsg.id ? { ...item, ...updatedMsg } : item
+            ),
+          };
+        });
+
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === updatedMsg.conversation_id &&
+              c.lastMessage?.id === updatedMsg.id
+              ? { ...c, lastMessage: { ...c.lastMessage, ...updatedMsg } }
+              : c
+          )
+        );
+      })
       .subscribe();
 
     const dbChannel = supabase
@@ -1142,6 +1379,20 @@ export default function ChatWorkspace({
         (payload) => {
           const updatedMsg = payload.new;
           if (!updatedMsg?.id || !updatedMsg?.conversation_id) return;
+
+          if (isMessageDeletedForUser(updatedMsg, currentUser.id)) {
+            setMessagesByConv((prev) => {
+              const existing = prev[updatedMsg.conversation_id];
+              if (!existing) return prev;
+              return {
+                ...prev,
+                [updatedMsg.conversation_id]: existing.filter(
+                  (item) => item.id !== updatedMsg.id
+                ),
+              };
+            });
+            return;
+          }
 
           setMessagesByConv((prev) => {
             const existing = prev[updatedMsg.conversation_id];
@@ -2337,40 +2588,16 @@ export default function ChatWorkspace({
       return;
     }
 
-    const peer = usersById.get(targetUserId);
-    const localConvId = `direct:${[currentUser.id, targetUserId].sort().join(":")}`;
-
-    if (!chatTablesReady) {
-      const localConv = {
-        id: localConvId,
-        type: "direct",
-        name: null,
-        avatarUrl: null,
-        createdBy: currentUser.id,
-        lastMessageAt: new Date().toISOString(),
-        participants: [currentUser, peer].filter(Boolean),
-        lastMessage: null,
-      };
-      setConversations((prev) =>
-        prev.some((c) => c.id === localConvId) ? prev : [localConv, ...prev]
-      );
-      setActiveConversationId(localConvId);
-      setMessagesByConv((prev) => ({
-        ...prev,
-        [localConvId]: prev[localConvId] || [],
-      }));
+    if (pendingDirectChatPeersRef.current.has(targetUserId)) {
       return;
     }
+    pendingDirectChatPeersRef.current.add(targetUserId);
 
-    const res = await fetch("/api/chat/conversations", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "direct", targetUserId }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      if (res.status === 503) {
-        setChatTablesReady(false);
+    try {
+      const peer = usersById.get(targetUserId);
+      const localConvId = `direct:${[currentUser.id, targetUserId].sort().join(":")}`;
+
+      if (!chatTablesReady) {
         const localConv = {
           id: localConvId,
           type: "direct",
@@ -2382,7 +2609,10 @@ export default function ChatWorkspace({
           lastMessage: null,
         };
         setConversations((prev) =>
-          prev.some((c) => c.id === localConvId) ? prev : [localConv, ...prev]
+          dedupeDirectConversations(
+            prev.some((c) => c.id === localConvId) ? prev : [localConv, ...prev],
+            currentUser.id
+          )
         );
         setActiveConversationId(localConvId);
         setMessagesByConv((prev) => ({
@@ -2391,30 +2621,68 @@ export default function ChatWorkspace({
         }));
         return;
       }
-      setChatError(data?.error || "Unable to open direct chat.");
-      return;
+
+      const res = await fetch("/api/chat/conversations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "direct", targetUserId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 503) {
+          setChatTablesReady(false);
+          const localConv = {
+            id: localConvId,
+            type: "direct",
+            name: null,
+            avatarUrl: null,
+            createdBy: currentUser.id,
+            lastMessageAt: new Date().toISOString(),
+            participants: [currentUser, peer].filter(Boolean),
+            lastMessage: null,
+          };
+          setConversations((prev) =>
+            dedupeDirectConversations(
+              prev.some((c) => c.id === localConvId) ? prev : [localConv, ...prev],
+              currentUser.id
+            )
+          );
+          setActiveConversationId(localConvId);
+          setMessagesByConv((prev) => ({
+            ...prev,
+            [localConvId]: prev[localConvId] || [],
+          }));
+          return;
+        }
+        setChatError(data?.error || "Unable to open direct chat.");
+        return;
+      }
+
+      const conv = data.conversation;
+      persistCachedNewChat(conv);
+      setConversations((prev) =>
+        dedupeDirectConversations(
+          prev.some((c) => c.id === conv.id) ? prev : [conv, ...prev],
+          currentUser.id
+        )
+      );
+      setActiveConversationId(conv.id);
+      setMessagesByConv((prev) => ({ ...prev, [conv.id]: prev[conv.id] || [] }));
+
+      const recipientIds = extractRecipientIds(conv, currentUser.id);
+      broadcastToConversation(
+        conv.id,
+        "conversation_created",
+        {
+          conversationId: conv.id,
+          conversation: conv,
+          recipientIds,
+        },
+        recipientIds
+      );
+    } finally {
+      pendingDirectChatPeersRef.current.delete(targetUserId);
     }
-
-    const conv = data.conversation;
-    persistCachedNewChat(conv);
-    setConversations((prev) => {
-      if (prev.some((c) => c.id === conv.id)) return prev;
-      return [conv, ...prev];
-    });
-    setActiveConversationId(conv.id);
-    setMessagesByConv((prev) => ({ ...prev, [conv.id]: prev[conv.id] || [] }));
-
-    const recipientIds = extractRecipientIds(conv, currentUser.id);
-    broadcastToConversation(
-      conv.id,
-      "conversation_created",
-      {
-        conversationId: conv.id,
-        conversation: conv,
-        recipientIds,
-      },
-      recipientIds
-    );
   }
 
   async function handleCreateGroup({ name, memberIds, avatarFile = null }) {
@@ -2518,9 +2786,69 @@ export default function ChatWorkspace({
 
   function handlePickAttachmentType(type) {
     setIsAttachmentOpen(false);
+    setIsEmojiOpen(false);
     if (type === "image") photoInputRef.current?.click();
     else if (type === "video") videoInputRef.current?.click();
     else if (type === "document") docInputRef.current?.click();
+  }
+
+  function handleInsertEmoji(emoji) {
+    if (!emoji) return;
+    const input = draftInputRef.current;
+    let nextDraft = `${draftText}${emoji}`;
+    let nextCaret = nextDraft.length;
+
+    if (
+      input &&
+      typeof input.selectionStart === "number" &&
+      typeof input.selectionEnd === "number"
+    ) {
+      const start = input.selectionStart;
+      const end = input.selectionEnd;
+      nextDraft = `${draftText.slice(0, start)}${emoji}${draftText.slice(end)}`;
+      nextCaret = start + emoji.length;
+    }
+
+    handleDraftChange(nextDraft);
+
+    setRecentEmojis((prev) => {
+      const next = [emoji, ...prev.filter((item) => item !== emoji)].slice(0, 18);
+      try {
+        window.localStorage.setItem(
+          `pingme_recent_emojis_${currentUser.id}`,
+          JSON.stringify(next)
+        );
+      } catch {
+        // Ignore storage quota errors.
+      }
+      return next;
+    });
+
+    window.requestAnimationFrame(() => {
+      if (draftInputRef.current) {
+        draftInputRef.current.focus();
+        draftInputRef.current.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  }
+
+  function handleTogglePinChat(conversationId) {
+    const current = Boolean(chatPrefs[conversationId]?.isPinned);
+    updateConversationPreference(conversationId, { isPinned: !current });
+  }
+
+  function handleToggleFavouriteChat(conversationId) {
+    const current = Boolean(chatPrefs[conversationId]?.isFavourite);
+    updateConversationPreference(conversationId, { isFavourite: !current });
+  }
+
+  function handleToggleUnreadChat(conversationId) {
+    const current = Boolean(chatPrefs[conversationId]?.isUnread);
+    updateConversationPreference(conversationId, { isUnread: !current });
+  }
+
+  function handleSetMuteChatUntil(conversationId, mutedUntil) {
+    updateConversationPreference(conversationId, { mutedUntil });
   }
 
   function handleFileSelected(type, event) {
@@ -2744,6 +3072,11 @@ export default function ChatWorkspace({
 
   async function handleSendMessage(event) {
     event.preventDefault();
+    setIsEmojiOpen(false);
+    setIsAttachmentOpen(false);
+    if (activeConversationId && chatPrefs[activeConversationId]?.isUnread) {
+      updateConversationPreference(activeConversationId, { isUnread: false });
+    }
     await sendConversationPayload(
       activeConversationId,
       draftText,
@@ -2751,19 +3084,126 @@ export default function ChatWorkspace({
     );
   }
 
+  async function handleConfirmDeleteMessage(mode) {
+    if (!deleteTargetMessage?.id || isDeletingMessage) return;
+
+    const target = deleteTargetMessage;
+    const convId = target.conversation_id;
+    const isLocalOnly = String(target.id).startsWith("local-");
+
+    setIsDeletingMessage(true);
+    setDeleteMessageError("");
+
+    try {
+      if (isLocalOnly) {
+        if (mode === "everyone") {
+          const deletedLocal = {
+            ...target,
+            content: null,
+            media_url: null,
+            media_name: null,
+            media_size: null,
+            media_mime: null,
+            deleted_for_everyone_at: new Date().toISOString(),
+            deleted_by: currentUser.id,
+          };
+          setMessagesByConv((prev) => ({
+            ...prev,
+            [convId]: (prev[convId] || []).map((m) =>
+              m.id === target.id ? deletedLocal : m
+            ),
+          }));
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === convId && c.lastMessage?.id === target.id
+                ? { ...c, lastMessage: deletedLocal }
+                : c
+            )
+          );
+        } else {
+          const remaining = (messagesByConv[convId] || []).filter(
+            (m) => m.id !== target.id
+          );
+          setMessagesByConv((prev) => ({ ...prev, [convId]: remaining }));
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === convId && c.lastMessage?.id === target.id
+                ? {
+                  ...c,
+                  lastMessage: remaining[remaining.length - 1] || null,
+                }
+                : c
+            )
+          );
+        }
+        setDeleteTargetMessage(null);
+        return;
+      }
+
+      const res = await fetch("/api/chat/messages", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messageId: target.id,
+          mode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        setDeleteMessageError(data?.error || "Unable to delete message.");
+        return;
+      }
+
+      if (mode === "everyone" && data?.message) {
+        setMessagesByConv((prev) => ({
+          ...prev,
+          [convId]: (prev[convId] || []).map((m) =>
+            m.id === target.id ? { ...m, ...data.message } : m
+          ),
+        }));
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId && c.lastMessage?.id === target.id
+              ? { ...c, lastMessage: { ...c.lastMessage, ...data.message } }
+              : c
+          )
+        );
+      } else if (mode === "me") {
+        setMessagesByConv((prev) => ({
+          ...prev,
+          [convId]: (prev[convId] || []).filter((m) => m.id !== target.id),
+        }));
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId && c.lastMessage?.id === target.id
+              ? { ...c, lastMessage: data?.nextLastMessage ?? null }
+              : c
+          )
+        );
+      }
+
+      setDeleteTargetMessage(null);
+    } catch (err) {
+      setDeleteMessageError(
+        err instanceof Error ? err.message : "Unable to delete message."
+      );
+    } finally {
+      setIsDeletingMessage(false);
+    }
+  }
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
-  const filteredConversations = conversations.filter((conv) => {
-    if (filterTab === "direct" && conv.type !== "direct") return false;
-    if (filterTab === "group" && conv.type !== "group") return false;
-    if (!normalizedQuery) return true;
-    const { title, peer } = getConversationDisplay(conv, currentUser.id);
-    return (
-      title.toLowerCase().includes(normalizedQuery) ||
-      (peer?.email || "").toLowerCase().includes(normalizedQuery) ||
-      (peer?.username || "").toLowerCase().includes(normalizedQuery)
-    );
-  });
+  const filteredConversations = filterConversationsWithPreferences(
+    dedupeDirectConversations(conversations, currentUser.id),
+    {
+      filterTab,
+      prefsByConvId: chatPrefs,
+      searchQuery: normalizedQuery,
+      getDisplay: (conv) => getConversationDisplay(conv, currentUser.id),
+    }
+  );
 
   const directPeerIds = useMemo(() => {
     const ids = new Set();
@@ -2778,7 +3218,13 @@ export default function ChatWorkspace({
   }, [conversations, currentUser.id]);
 
   const discoverableUsers = users.filter((u) => {
-    if (filterTab === "group") return false;
+    if (
+      filterTab === "group" ||
+      filterTab === "unread" ||
+      filterTab === "favourites"
+    ) {
+      return false;
+    }
     if (directPeerIds.has(u.id)) return false;
     if (!normalizedQuery) return true;
     return (
@@ -3103,6 +3549,8 @@ export default function ChatWorkspace({
           <div className="flex items-center gap-1.5 flex-wrap">
             {[
               { id: "all", label: "All" },
+              { id: "unread", label: "Unread" },
+              { id: "favourites", label: "Favourites" },
               { id: "direct", label: "Chats" },
               { id: "group", label: "Groups" },
               { id: "calls", label: "Calls" },
@@ -3113,9 +3561,9 @@ export default function ChatWorkspace({
                   key={tab.id}
                   type="button"
                   onClick={() => setFilterTab(tab.id)}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${active
-                    ? "bg-[#111111] dark:bg-[#2b8c98] text-white"
-                    : "bg-neutral-100 dark:bg-[#0b141a] text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-800"
+                  className={`rounded-full px-3 py-1.5 text-xs font-medium transition cursor-pointer ${active
+                    ? "bg-[#111111] dark:bg-[#0b8457] text-white"
+                    : "bg-neutral-100 dark:bg-[#202c33] text-neutral-600 dark:text-neutral-300 border border-transparent dark:border-neutral-700/60 hover:bg-neutral-200 dark:hover:bg-[#2a3942]"
                     }`}
                 >
                   {tab.label}
@@ -3441,6 +3889,23 @@ export default function ChatWorkspace({
             </div>
           ) : (
             <>
+              {filteredConversations.length === 0 &&
+                (filterTab === "unread" || filterTab === "favourites") && (
+                  <div className="px-4 py-10 text-center">
+                    <p className="text-sm font-medium text-neutral-700 dark:text-neutral-200">
+                      {filterTab === "unread"
+                        ? "No unread chats"
+                        : "No favourite chats"}
+                    </p>
+                    <p className="mt-1 text-xs text-neutral-400">
+                      Right-click any chat to{" "}
+                      {filterTab === "unread"
+                        ? "mark it as unread."
+                        : "add it to favourites."}
+                    </p>
+                  </div>
+                )}
+
               {filteredConversations.map((conv) => {
                 const { title, peer, isGroup } = getConversationDisplay(
                   conv,
@@ -3450,25 +3915,50 @@ export default function ChatWorkspace({
                 const peerOnline = peer ? onlineUserIds.has(peer.id) : false;
                 const typingNames = Object.values(typingByConv[conv.id] || {});
                 const isTyping = typingNames.length > 0;
+                const pref = chatPrefs[conv.id] || {};
+                const isPinned = Boolean(pref.isPinned);
+                const isFavourite = Boolean(pref.isFavourite);
+                const isUnread = Boolean(pref.isUnread);
+                const isMuted = isConversationMuted(pref);
+
+                const openThisConversation = () => {
+                  setActiveConversationId(conv.id);
+                  if (isUnread) {
+                    updateConversationPreference(conv.id, { isUnread: false });
+                  }
+                  if (
+                    !String(conv.id).startsWith("direct:") &&
+                    !String(conv.id).startsWith("group:")
+                  ) {
+                    if (!messagesByConv[conv.id]) {
+                      loadMessages(conv.id);
+                    } else {
+                      acknowledgeReceipt(conv.id, "read");
+                    }
+                  }
+                };
 
                 return (
-                  <button
+                  <div
                     key={conv.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveConversationId(conv.id);
-                      if (
-                        !String(conv.id).startsWith("direct:") &&
-                        !String(conv.id).startsWith("group:")
-                      ) {
-                        if (!messagesByConv[conv.id]) {
-                          loadMessages(conv.id);
-                        } else {
-                          acknowledgeReceipt(conv.id, "read");
-                        }
+                    role="button"
+                    tabIndex={0}
+                    onClick={openThisConversation}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        openThisConversation();
                       }
                     }}
-                    className={`w-full flex items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition cursor-pointer ${isSelected
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setChatContextMenu({
+                        conversation: conv,
+                        x: e.clientX,
+                        y: e.clientY,
+                      });
+                    }}
+                    className={`group w-full flex items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition cursor-pointer ${isSelected
                       ? "bg-neutral-100 dark:bg-[#202c33]"
                       : "hover:bg-neutral-50 dark:hover:bg-[#1a242b]"
                       }`}
@@ -3486,7 +3976,13 @@ export default function ChatWorkspace({
                         <p className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 truncate">
                           {title}
                         </p>
-                        <span className="text-[11px] text-neutral-400 shrink-0">
+                        <span
+                          className={`text-[11px] shrink-0 ${
+                            isUnread
+                              ? "text-[#00a884] font-semibold"
+                              : "text-neutral-400"
+                          }`}
+                        >
                           {formatRelativeTime(conv.lastMessageAt)}
                         </span>
                       </div>
@@ -3494,18 +3990,82 @@ export default function ChatWorkspace({
                         <p
                           className={`text-xs truncate ${isTyping
                             ? "text-[#2b8c98] dark:text-emerald-400 font-medium"
-                            : "text-neutral-500 dark:text-neutral-400"
+                            : isUnread
+                              ? "text-neutral-800 dark:text-neutral-200 font-medium"
+                              : "text-neutral-500 dark:text-neutral-400"
                             }`}
                         >
                           {isTyping
                             ? isGroup
                               ? `${typingNames[0]} is typing...`
                               : "Typing..."
-                            : formatMessagePreview(conv.lastMessage)}
+                            : formatMessagePreview(conv.lastMessage, currentUser.id)}
                         </p>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isFavourite && (
+                            <span title="Favourite chat" className="text-rose-400">
+                              <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
+                                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+                              </svg>
+                            </span>
+                          )}
+                          {isMuted && (
+                            <span title="Notifications muted" className="text-neutral-400">
+                              <svg
+                                className="w-3.5 h-3.5"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                viewBox="0 0 24 24"
+                              >
+                                <path
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  d="M9.143 17.082A24.248 24.248 0 003.844 17c1.43-.724 2.405-2.063 2.405-3.6V11a6 6 0 01.737-2.885M15 17v1a3 3 0 11-6 0v-1m6 0H9m8.75-3.6V11a6 6 0 00-8.11-5.61M3 3l18 18"
+                                />
+                              </svg>
+                            </span>
+                          )}
+                          {isPinned && (
+                            <span title="Pinned chat" className="text-neutral-400">
+                              <svg
+                                className="w-3.5 h-3.5"
+                                fill="currentColor"
+                                viewBox="0 0 24 24"
+                              >
+                                <path d="M16 3a1 1 0 01.707.293l4 4A1 1 0 0120 9h-1.382l-3.447 5.171.622 2.487a1 1 0 01-.263.95l-.707.707a1 1 0 01-1.414 0L10 14.906l-5.293 5.293a1 1 0 01-1.414-1.414L8.586 13.49 5.177 10.08a1 1 0 010-1.414l.707-.707a1 1 0 01.95-.263l2.487.622L14.492 4.77V3.38A1 1 0 0115.492 3H16z" />
+                              </svg>
+                            </span>
+                          )}
+                          {isUnread && (
+                            <span
+                              title="Unread"
+                              className="h-2.5 w-2.5 rounded-full bg-[#00a884]"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            aria-label={`More options for ${title}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setChatContextMenu({
+                                conversation: conv,
+                                x: rect.left,
+                                y: rect.bottom + 4,
+                              });
+                            }}
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 transition p-0.5 rounded cursor-pointer"
+                          >
+                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+                            </svg>
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
 
@@ -3832,6 +4392,10 @@ export default function ChatWorkspace({
                       senderProfile={usersById.get(msg.sender_id)}
                       receiptStatus={getMessageReceiptStatus(msg)}
                       accentColor={activeWallpaper.bubbleColor}
+                      onRequestDelete={(selectedMsg) => {
+                        setDeleteMessageError("");
+                        setDeleteTargetMessage(selectedMsg);
+                      }}
                     />
                   ))}
                 </>
@@ -3840,7 +4404,17 @@ export default function ChatWorkspace({
             </div>
 
             {/* Composer & Attachments */}
-            <div className="px-4 sm:px-6 py-3 bg-white dark:bg-[#111b21] border-t border-neutral-200 dark:border-neutral-800">
+            <div
+              ref={emojiAreaRef}
+              className="relative px-4 sm:px-6 py-3 bg-white dark:bg-[#111b21] border-t border-neutral-200 dark:border-neutral-800"
+            >
+              {isEmojiOpen && (
+                <EmojiPickerPopover
+                  isOpen
+                  recentEmojis={recentEmojis}
+                  onSelectEmoji={handleInsertEmoji}
+                />
+              )}
               {chatError && (
                 <p
                   role="alert"
@@ -3910,7 +4484,10 @@ export default function ChatWorkspace({
                 <div className="flex-1 flex items-center gap-1.5 h-12 rounded-full bg-neutral-100 dark:bg-[#202c33] border border-neutral-200/80 dark:border-neutral-700 px-3">
                   <button
                     type="button"
-                    onClick={() => setIsAttachmentOpen((prev) => !prev)}
+                    onClick={() => {
+                      setIsEmojiOpen(false);
+                      setIsAttachmentOpen((prev) => !prev);
+                    }}
                     aria-label="Attach photo, video, or document"
                     title="Attach Photo, Video, or Document"
                     className={`h-8 w-8 rounded-full flex items-center justify-center transition cursor-pointer ${isAttachmentOpen
@@ -3929,6 +4506,36 @@ export default function ChatWorkspace({
                       className="h-4 w-4"
                     >
                       <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                    </svg>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAttachmentOpen(false);
+                      setIsEmojiOpen((prev) => !prev);
+                    }}
+                    aria-label="Insert emoji"
+                    title="Emoji"
+                    className={`h-8 w-8 rounded-full flex items-center justify-center transition cursor-pointer ${isEmojiOpen
+                      ? "bg-[#00a884] text-white"
+                      : "text-neutral-500 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+                      }`}
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="h-4 w-4"
+                    >
+                      <circle cx="12" cy="12" r="10" />
+                      <path d="M8 14s1.5 2 4 2 4-2 4-2" />
+                      <line x1="9" y1="9" x2="9.01" y2="9" />
+                      <line x1="15" y1="9" x2="15.01" y2="9" />
                     </svg>
                   </button>
 
@@ -3955,6 +4562,7 @@ export default function ChatWorkspace({
                   </button>
 
                   <input
+                    ref={draftInputRef}
                     type="text"
                     value={draftText}
                     onChange={(e) => handleDraftChange(e.target.value)}
@@ -4056,6 +4664,33 @@ export default function ChatWorkspace({
         currentWallpaper={wallpaperId}
         onSelectWallpaper={handleSelectWallpaper}
         onClose={() => setIsWallpaperModalOpen(false)}
+      />
+
+      <DeleteMessageModal
+        message={deleteTargetMessage}
+        currentUserId={currentUser.id}
+        isDeleting={isDeletingMessage}
+        error={deleteMessageError}
+        onDeleteForEveryone={() => handleConfirmDeleteMessage("everyone")}
+        onDeleteForMe={() => handleConfirmDeleteMessage("me")}
+        onClose={() => {
+          setDeleteMessageError("");
+          setDeleteTargetMessage(null);
+        }}
+      />
+
+      <ChatContextMenu
+        menuState={chatContextMenu}
+        preference={
+          chatContextMenu?.conversation?.id
+            ? chatPrefs[chatContextMenu.conversation.id]
+            : null
+        }
+        onClose={() => setChatContextMenu(null)}
+        onTogglePin={handleTogglePinChat}
+        onToggleUnread={handleToggleUnreadChat}
+        onToggleFavourite={handleToggleFavouriteChat}
+        onSetMuteUntil={handleSetMuteChatUntil}
       />
 
       <CallOverlay

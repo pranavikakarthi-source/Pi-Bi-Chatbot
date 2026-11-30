@@ -50,6 +50,134 @@ export function filterUserCallLogs(logs, userId) {
   return logs.filter((log) => isCallParticipant(log, userId));
 }
 
+export function isMessageDeletedForUser(message, userId) {
+  if (!message || !userId) return false;
+  return (
+    Array.isArray(message.deleted_for_user_ids) &&
+    message.deleted_for_user_ids.includes(userId)
+  );
+}
+
+export function isMessageDeletedForEveryone(message) {
+  return Boolean(message?.deleted_for_everyone_at);
+}
+
+/**
+ * Deduplicates direct conversations per peer (keeping the active/newest chat with messages)
+ * while keeping all group conversations intact.
+ */
+export function dedupeDirectConversations(conversations, currentUserId) {
+  if (!Array.isArray(conversations) || conversations.length === 0) return [];
+
+  const result = [];
+  const bestDirectByPeerKey = new Map();
+
+  const scoreConv = (conv) => {
+    const isLocal =
+      String(conv.id || "").startsWith("direct:") ||
+      String(conv.id || "").startsWith("group:");
+    const hasMsg = Boolean(conv.lastMessage);
+    const ts = new Date(conv.lastMessageAt || 0).getTime() || 0;
+    return { isLocal, hasMsg, ts };
+  };
+
+  const isBetter = (candidate, existing) => {
+    const a = scoreConv(candidate);
+    const b = scoreConv(existing);
+    if (a.isLocal !== b.isLocal) return !a.isLocal;
+    if (a.hasMsg !== b.hasMsg) return a.hasMsg;
+    return a.ts > b.ts;
+  };
+
+  for (const conv of conversations) {
+    if (!conv?.id) continue;
+    if (conv.type !== "direct") {
+      result.push(conv);
+      continue;
+    }
+
+    const peer = (conv.participants || []).find((p) => p?.id !== currentUserId);
+    const emailKey = String(peer?.email || "").trim().toLowerCase();
+    const phoneKey = String(peer?.phone || "").trim();
+    const nameKey = String(peer?.fullName || peer?.displayName || "")
+      .trim()
+      .toLowerCase();
+    const peerKey =
+      peer?.id ||
+      (emailKey ? `email:${emailKey}` : "") ||
+      (nameKey && phoneKey ? `np:${nameKey}|${phoneKey}` : conv.id);
+
+    const prev = bestDirectByPeerKey.get(peerKey);
+    if (!prev || isBetter(conv, prev)) {
+      bestDirectByPeerKey.set(peerKey, conv);
+    }
+  }
+
+  return [...result, ...bestDirectByPeerKey.values()].sort(
+    (a, b) =>
+      new Date(b.lastMessageAt || 0).getTime() -
+      new Date(a.lastMessageAt || 0).getTime()
+  );
+}
+
+/**
+ * Deduplicates user directory entries with matching email or matching name + phone number.
+ */
+export function dedupeUsersByIdentity(users) {
+  if (!Array.isArray(users) || users.length === 0) return [];
+  const byEmail = new Map();
+  const byNamePhone = new Map();
+
+  const pickBetter = (a, b) => {
+    const aScore =
+      (a.isOnline ? 100 : 0) +
+      (a.profileCompleted ? 10 : 0) +
+      (new Date(a.lastLoginAt || a.createdAt || 0).getTime() || 0) / 1e13;
+    const bScore =
+      (b.isOnline ? 100 : 0) +
+      (b.profileCompleted ? 10 : 0) +
+      (new Date(b.lastLoginAt || b.createdAt || 0).getTime() || 0) / 1e13;
+    return aScore >= bScore ? a : b;
+  };
+
+  for (const user of users) {
+    if (!user?.id) continue;
+    const emailKey = String(user.email || "").trim().toLowerCase();
+    const phoneKey = String(user.phone || "").trim();
+    const nameKey = String(user.fullName || user.displayName || "")
+      .trim()
+      .toLowerCase();
+
+    if (emailKey && byEmail.has(emailKey)) {
+      const winner = pickBetter(user, byEmail.get(emailKey));
+      byEmail.set(emailKey, winner);
+      if (nameKey && phoneKey) {
+        byNamePhone.set(`${nameKey}|${phoneKey}`, winner);
+      }
+      continue;
+    }
+
+    if (nameKey && phoneKey && byNamePhone.has(`${nameKey}|${phoneKey}`)) {
+      const existing = byNamePhone.get(`${nameKey}|${phoneKey}`);
+      const winner = pickBetter(user, existing);
+      byNamePhone.set(`${nameKey}|${phoneKey}`, winner);
+      const oldEmail = String(existing.email || "").trim().toLowerCase();
+      if (oldEmail) byEmail.delete(oldEmail);
+      if (emailKey) byEmail.set(emailKey, winner);
+      continue;
+    }
+
+    if (emailKey) byEmail.set(emailKey, user);
+    if (nameKey && phoneKey) byNamePhone.set(`${nameKey}|${phoneKey}`, user);
+  }
+
+  const unique = new Map();
+  for (const u of [...byEmail.values(), ...byNamePhone.values()]) {
+    unique.set(u.id, u);
+  }
+  return Array.from(unique.values());
+}
+
 function resolveBroadcastConfig(supabase) {
   const rawEndpoint =
     supabase?.realtime?.socketAdapter?.endPointURL?.() ||
@@ -145,4 +273,63 @@ export async function broadcastToRecipients(
       }
     })
   );
+}
+
+export function isConversationMuted(pref, nowMs = Date.now()) {
+  if (!pref?.mutedUntil) return false;
+  const mutedUntilMs = new Date(pref.mutedUntil).getTime();
+  return Number.isFinite(mutedUntilMs) && mutedUntilMs > nowMs;
+}
+
+export function computeMuteUntil(durationMs, nowMs = Date.now()) {
+  if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs <= 0) {
+    return null;
+  }
+  return new Date(nowMs + durationMs).toISOString();
+}
+
+export function sortConversationsWithPreferences(conversations, prefsByConvId = {}) {
+  if (!Array.isArray(conversations)) return [];
+  return [...conversations].sort((a, b) => {
+    const aPinned = Boolean(prefsByConvId[a?.id]?.isPinned);
+    const bPinned = Boolean(prefsByConvId[b?.id]?.isPinned);
+    if (aPinned !== bPinned) return aPinned ? -1 : 1;
+
+    if (aPinned && bPinned) {
+      const aPinTime = new Date(prefsByConvId[a.id]?.pinnedAt || 0).getTime() || 0;
+      const bPinTime = new Date(prefsByConvId[b.id]?.pinnedAt || 0).getTime() || 0;
+      if (aPinTime !== bPinTime) return bPinTime - aPinTime;
+    }
+
+    const aMsgTime = new Date(a?.lastMessageAt || 0).getTime() || 0;
+    const bMsgTime = new Date(b?.lastMessageAt || 0).getTime() || 0;
+    return bMsgTime - aMsgTime;
+  });
+}
+
+export function filterConversationsWithPreferences(
+  conversations,
+  { filterTab = "all", prefsByConvId = {}, searchQuery = "", getDisplay }
+) {
+  const normalizedQuery = String(searchQuery || "").trim().toLowerCase();
+  const filtered = (Array.isArray(conversations) ? conversations : []).filter((conv) => {
+    const pref = prefsByConvId[conv?.id];
+    if (filterTab === "direct" && conv.type !== "direct") return false;
+    if (filterTab === "group" && conv.type !== "group") return false;
+    if (filterTab === "unread" && !pref?.isUnread) return false;
+    if (filterTab === "favourites" && !pref?.isFavourite) return false;
+
+    if (!normalizedQuery) return true;
+    const display = typeof getDisplay === "function" ? getDisplay(conv) : null;
+    const title = String(display?.title || conv?.name || "").toLowerCase();
+    const peerEmail = String(display?.peer?.email || "").toLowerCase();
+    const peerUsername = String(display?.peer?.username || "").toLowerCase();
+    return (
+      title.includes(normalizedQuery) ||
+      peerEmail.includes(normalizedQuery) ||
+      peerUsername.includes(normalizedQuery)
+    );
+  });
+
+  return sortConversationsWithPreferences(filtered, prefsByConvId);
 }

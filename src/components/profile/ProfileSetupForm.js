@@ -325,13 +325,16 @@ export default function ProfileSetupForm({ initialProfile }) {
                 inputMode="numeric"
                 maxLength={10}
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="10-digit mobile number"
+                onChange={(e) =>
+                  setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))
+                }
+                placeholder="10-digit Indian mobile (e.g. 9876543210)"
                 isValid={isPhoneValid}
               />
               {phone.length > 0 && !isPhoneValid && (
                 <p className="mt-1 text-[11.5px] text-amber-600 dark:text-amber-400">
-                  Phone number must be exactly 10 digits.
+                  Enter a valid 10-digit Indian mobile number (starting with 6,
+                  7, 8, or 9).
                 </p>
               )}
             </div>

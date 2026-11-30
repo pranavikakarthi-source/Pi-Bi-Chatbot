@@ -212,3 +212,114 @@ export async function updateUserApprovalStatus(
 
   return data;
 }
+
+/**
+ * Checks both `public.users` and `auth.users` to verify whether an email is already registered.
+ */
+export async function findExistingUserByEmail(adminSupabase, email) {
+  const normalizedEmail = String(email || "").trim().toLowerCase();
+  if (!normalizedEmail) return { exists: false, userId: null };
+
+  const { data: pubRow, error: pubErr } = await adminSupabase
+    .from("users")
+    .select("id, email")
+    .ilike("email", normalizedEmail)
+    .limit(1)
+    .maybeSingle();
+
+  if (!pubErr && pubRow?.id) {
+    return { exists: true, userId: pubRow.id };
+  }
+
+  const { data: authList, error: authErr } =
+    await adminSupabase.auth.admin.listUsers({
+      page: 1,
+      perPage: 1000,
+    });
+
+  if (!authErr && Array.isArray(authList?.users)) {
+    const matched = authList.users.find(
+      (u) => u.email?.trim().toLowerCase() === normalizedEmail
+    );
+    if (matched) {
+      return { exists: true, userId: matched.id };
+    }
+  }
+
+  return { exists: false, userId: null };
+}
+
+/**
+ * Checks both `public.users` and `auth.users` metadata to verify whether a phone number is already registered.
+ */
+export async function findExistingUserByPhone(
+  adminSupabase,
+  phone,
+  excludeUserId = null
+) {
+  const normalizedPhone = String(phone || "").trim();
+  if (!normalizedPhone) return { exists: false, userId: null };
+
+  let pubQuery = adminSupabase
+    .from("users")
+    .select("id, phone")
+    .eq("phone", normalizedPhone)
+    .limit(5);
+
+  if (excludeUserId) {
+    pubQuery = pubQuery.neq("id", excludeUserId);
+  }
+
+  const { data: pubRows, error: pubErr } = await pubQuery;
+  if (!pubErr && Array.isArray(pubRows) && pubRows.length > 0) {
+    return { exists: true, userId: pubRows[0].id };
+  }
+
+  const { data: authList, error: authErr } =
+    await adminSupabase.auth.admin.listUsers({
+      page: 1,
+      perPage: 1000,
+    });
+
+  if (!authErr && Array.isArray(authList?.users)) {
+    const matched = authList.users.find(
+      (u) =>
+        u.id !== excludeUserId &&
+        String(u.user_metadata?.phone || "").trim() === normalizedPhone
+    );
+    if (matched) {
+      return { exists: true, userId: matched.id };
+    }
+  }
+
+  return { exists: false, userId: null };
+}
+
+/**
+ * Checks `public.users` and `auth.users` metadata to verify whether a username is already taken.
+ */
+export async function findExistingUserByUsername(
+  adminSupabase,
+  username,
+  excludeUserId = null
+) {
+  const normalizedUsername = String(username || "").trim().toLowerCase();
+  if (!normalizedUsername) return { exists: false, userId: null };
+
+  let pubQuery = adminSupabase
+    .from("users")
+    .select("id, username")
+    .ilike("username", normalizedUsername)
+    .limit(5);
+
+  if (excludeUserId) {
+    pubQuery = pubQuery.neq("id", excludeUserId);
+  }
+
+  const { data: pubRows, error: pubErr } = await pubQuery;
+  if (!pubErr && Array.isArray(pubRows) && pubRows.length > 0) {
+    return { exists: true, userId: pubRows[0].id };
+  }
+
+  return { exists: false, userId: null };
+}

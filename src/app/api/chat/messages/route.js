@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { invalidateUserConversationCaches } from "@/lib/cache/redis";
 import { requireApprovedChatUser } from "@/lib/auth/chat-guard";
+import {
+  broadcastToRecipients,
+  isMessageDeletedForUser,
+} from "@/lib/chat/realtime";
 import { sendPushToConversationMembers } from "@/lib/notifications/push";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ensurePublicBucket } from "@/lib/supabase/storage";
@@ -9,6 +13,10 @@ import {
   isUserParticipant,
   listConversationMessages,
 } from "@/lib/supabase/chat";
+import {
+  deleteMessageSchema,
+  getFirstZodError,
+} from "@/lib/validation/schemas";
 
 const CHAT_MEDIA_BUCKET = "chat-media";
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB
@@ -91,7 +99,7 @@ export async function GET(request) {
     const { messages, hasMore, nextBefore } = await listConversationMessages(
       adminSupabase,
       conversationId,
-      { limit, before }
+      { limit, before, userId: user.id }
     );
 
     return NextResponse.json({
@@ -349,6 +357,190 @@ export async function POST(request) {
       {
         error:
           err instanceof Error ? err.message : "Failed to send message.",
+      },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(request) {
+  try {
+    const auth = await requireApprovedChatUser();
+    if (!auth.ok) {
+      return auth.response;
+    }
+    const { user } = auth;
+
+    const body = await request.json().catch(() => ({}));
+    const parsed = deleteMessageSchema.safeParse({
+      messageId: body?.messageId,
+      mode: body?.mode,
+    });
+
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: getFirstZodError(parsed, "Invalid message delete request.") },
+        { status: 400 }
+      );
+    }
+
+    const { messageId, mode } = parsed.data;
+    const adminSupabase = createAdminClient();
+
+    const { data: existingMsg, error: fetchErr } = await adminSupabase
+      .from("messages")
+      .select("*")
+      .eq("id", messageId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      if (isChatSchemaPendingError(fetchErr)) {
+        return NextResponse.json(
+          { error: "Run 009_add_message_deletions.sql in Supabase SQL Editor first." },
+          { status: 503 }
+        );
+      }
+      return NextResponse.json({ error: fetchErr.message }, { status: 500 });
+    }
+
+    if (!existingMsg) {
+      return NextResponse.json({ error: "Message not found." }, { status: 404 });
+    }
+
+    const { isMember, chatTablesReady } = await isUserParticipant(
+      adminSupabase,
+      existingMsg.conversation_id,
+      user.id
+    );
+
+    if (!chatTablesReady) {
+      return NextResponse.json(
+        { error: "Chat database tables are not ready." },
+        { status: 503 }
+      );
+    }
+
+    if (!isMember) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const { data: convParticipants } = await adminSupabase
+      .from("conversation_participants")
+      .select("user_id")
+      .eq("conversation_id", existingMsg.conversation_id);
+
+    const participantIds = (convParticipants || []).map((p) => p.user_id);
+    const recipientIds = participantIds.filter((id) => id && id !== user.id);
+
+    if (mode === "everyone") {
+      if (existingMsg.sender_id !== user.id) {
+        return NextResponse.json(
+          { error: "You can only delete your own messages for everyone." },
+          { status: 403 }
+        );
+      }
+
+      const now = new Date().toISOString();
+      const { data: updatedMsg, error: updateErr } = await adminSupabase
+        .from("messages")
+        .update({
+          content: null,
+          media_url: null,
+          media_name: null,
+          media_size: null,
+          media_mime: null,
+          deleted_for_everyone_at: now,
+          deleted_by: user.id,
+        })
+        .eq("id", messageId)
+        .select()
+        .single();
+
+      if (updateErr) {
+        if (isChatSchemaPendingError(updateErr)) {
+          return NextResponse.json(
+            {
+              error:
+                "Run supabase/migrations/009_add_message_deletions.sql in Supabase SQL Editor first.",
+            },
+            { status: 503 }
+          );
+        }
+        return NextResponse.json({ error: updateErr.message }, { status: 500 });
+      }
+
+      await invalidateUserConversationCaches(participantIds).catch(() => {});
+
+      await broadcastToRecipients(
+        adminSupabase,
+        recipientIds,
+        "message_deleted",
+        {
+          mode: "everyone",
+          conversationId: existingMsg.conversation_id,
+          message: updatedMsg,
+        },
+        user.id
+      ).catch(() => {});
+
+      return NextResponse.json({
+        ok: true,
+        mode: "everyone",
+        conversationId: existingMsg.conversation_id,
+        message: updatedMsg,
+        recipientIds,
+      });
+    }
+
+    // "Delete for me": hide only for the requesting user.
+    const existingHidden = Array.isArray(existingMsg.deleted_for_user_ids)
+      ? existingMsg.deleted_for_user_ids
+      : [];
+    const nextHidden = Array.from(new Set([...existingHidden, user.id]));
+
+    const { error: hideErr } = await adminSupabase
+      .from("messages")
+      .update({ deleted_for_user_ids: nextHidden })
+      .eq("id", messageId);
+
+    if (hideErr) {
+      if (isChatSchemaPendingError(hideErr)) {
+        return NextResponse.json(
+          {
+            error:
+              "Run supabase/migrations/009_add_message_deletions.sql in Supabase SQL Editor first.",
+          },
+          { status: 503 }
+        );
+      }
+      return NextResponse.json({ error: hideErr.message }, { status: 500 });
+    }
+
+    await invalidateUserConversationCaches([user.id]).catch(() => {});
+
+    const { data: recentRows } = await adminSupabase
+      .from("messages")
+      .select("*")
+      .eq("conversation_id", existingMsg.conversation_id)
+      .order("created_at", { ascending: false })
+      .limit(20);
+
+    const nextLastMessage =
+      (recentRows || []).find((m) => !isMessageDeletedForUser(m, user.id)) ||
+      null;
+
+    return NextResponse.json({
+      ok: true,
+      mode: "me",
+      messageId,
+      conversationId: existingMsg.conversation_id,
+      nextLastMessage,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error ? err.message : "Failed to delete message.",
       },
       { status: 500 }
     );
