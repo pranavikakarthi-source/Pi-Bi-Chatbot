@@ -115,7 +115,10 @@ export function buildDisplayMediaConstraints(displaySurface = "monitor") {
   };
 }
 
-export async function acquireScreenShareStream({ displaySurface = "monitor" } = {}) {
+export async function acquireScreenShareStream({
+  displaySurface = "monitor",
+  sourceId = null,
+} = {}) {
   if (
     typeof navigator === "undefined" ||
     !navigator.mediaDevices?.getDisplayMedia
@@ -126,6 +129,18 @@ export async function acquireScreenShareStream({ displaySurface = "monitor" } = 
   if (typeof window !== "undefined" && window.electronAPI?.setScreenShareSurface) {
     try {
       await window.electronAPI.setScreenShareSurface(displaySurface);
+    } catch {
+      // Ignore Electron IPC failures.
+    }
+  }
+
+  if (
+    sourceId &&
+    typeof window !== "undefined" &&
+    window.electronAPI?.setSelectedDesktopSource
+  ) {
+    try {
+      await window.electronAPI.setSelectedDesktopSource(sourceId);
     } catch {
       // Ignore Electron IPC failures.
     }

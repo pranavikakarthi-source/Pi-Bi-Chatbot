@@ -12,6 +12,7 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import {
   broadcastToRecipients,
+  countUnreadConversations,
   dedupeDirectConversations,
   dedupeUsersByIdentity,
   extractRecipientIds,
@@ -213,6 +214,16 @@ export default function ChatWorkspace({
   const [filterTab, setFilterTab] = useState("all"); // "all" | "unread" | "favourites" | "direct" | "group" | "calls"
   const [searchQuery, setSearchQuery] = useState("");
   const [chatPrefs, setChatPrefs] = useState({});
+  const [unreadCountByConv, setUnreadCountByConv] = useState(() => {
+    const initialMap = {};
+    const firstId = initialConversations?.[0]?.id || null;
+    (initialConversations || []).forEach((c) => {
+      if (c?.id && c.id !== firstId && Number(c.unreadCount) > 0) {
+        initialMap[c.id] = Number(c.unreadCount);
+      }
+    });
+    return initialMap;
+  });
   const [chatContextMenu, setChatContextMenu] = useState(null);
   const [todayDateKey, setTodayDateKey] = useState("");
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
@@ -383,92 +394,6 @@ export default function ChatWorkspace({
     () => new Set(birthdayUsersToday.map((u) => u.id)),
     [birthdayUsersToday]
   );
-
-  useEffect(() => {
-    if (!todayDateKey || birthdayUsersToday.length === 0) return;
-
-    const storageKey = `pingme_bday_notified_${currentUser.id}`;
-    let notifiedIds = new Set();
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed?.dateKey === todayDateKey && Array.isArray(parsed.userIds)) {
-          notifiedIds = new Set(parsed.userIds);
-        }
-      }
-    } catch {
-      // Ignore storage errors.
-    }
-
-    const pending = birthdayUsersToday.filter((u) => !notifiedIds.has(u.id));
-    if (pending.length === 0) return;
-
-    pending.forEach((u) => notifiedIds.add(u.id));
-    try {
-      window.localStorage.setItem(
-        storageKey,
-        JSON.stringify({
-          dateKey: todayDateKey,
-          userIds: Array.from(notifiedIds),
-        })
-      );
-    } catch {
-      // Ignore storage quota errors.
-    }
-
-    const primary = pending[0];
-    const namesSummary =
-      pending.length === 1
-        ? primary.displayName
-        : `${pending[0].displayName} +${pending.length - 1} more`;
-    const directConv = conversationsRef.current.find(
-      (conv) =>
-        conv.type === "direct" &&
-        conv.participants?.some((p) => p.id === primary.id)
-    );
-
-    const timer = window.setTimeout(() => {
-      playNotificationChime();
-      if (toastTimerRef.current) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-      setToastNotification({
-        id: `bday-${todayDateKey}-${primary.id}`,
-        conversationId: directConv?.id || "",
-        userId: primary.id,
-        isBirthday: true,
-        title: `🎂 ${namesSummary} — Birthday Today!`,
-        body: "Wish them a happy birthday!",
-        avatarUrl: primary.avatarUrl || "",
-      });
-      toastTimerRef.current = window.setTimeout(() => {
-        setToastNotification(null);
-      }, 7000);
-
-      pending.forEach((bdayUser) => {
-        const convForUser = conversationsRef.current.find(
-          (conv) =>
-            conv.type === "direct" &&
-            conv.participants?.some((p) => p.id === bdayUser.id)
-        );
-        showBrowserDesktopNotification({
-          title: `🎂 ${bdayUser.displayName}'s Birthday`,
-          body: "Wish them a happy birthday!",
-          icon: bdayUser.avatarUrl || "",
-          conversationId: convForUser?.id || "",
-          onSelectConversation: (convId) => {
-            if (convId) {
-              setActiveConversationId(convId);
-              loadMessages(convId);
-            }
-          },
-        });
-      });
-    }, 350);
-
-    return () => window.clearTimeout(timer);
-  }, [birthdayUsersToday, currentUser.id, loadMessages, todayDateKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -648,6 +573,20 @@ export default function ChatWorkspace({
             currentUser.id
           );
         });
+        setUnreadCountByConv((prev) => {
+          const next = { ...prev };
+          data.conversations.forEach((c) => {
+            if (
+              c?.id &&
+              c.id !== activeConversationIdRef.current &&
+              Number(c.unreadCount) > 0 &&
+              next[c.id] === undefined
+            ) {
+              next[c.id] = Number(c.unreadCount);
+            }
+          });
+          return next;
+        });
         setHasMoreConversations(Boolean(data.hasMore));
         setNextConversationsOffset(
           Number(
@@ -677,6 +616,16 @@ export default function ChatWorkspace({
             [...data.conversations, ...extraLoaded],
             uid
           );
+        });
+        setUnreadCountByConv((prev) => {
+          const next = { ...prev };
+          data.conversations.forEach((c) => {
+            if (!c?.id || c.id === activeConversationIdRef.current) return;
+            if (typeof c.unreadCount === "number") {
+              next[c.id] = c.unreadCount;
+            }
+          });
+          return next;
         });
       }
       if (typeof data.hasMoreConversations === "boolean") {
@@ -732,10 +681,85 @@ export default function ChatWorkspace({
     [currentUser.id]
   );
 
+  const updateConversationPreference = useCallback(
+    async (conversationId, patch) => {
+      if (!conversationId) return;
+      const nowIso = new Date().toISOString();
+      const storageKey = `pingme_chat_prefs_${currentUser.id}`;
+
+      setChatPrefs((prev) => {
+        const current = prev[conversationId] || {};
+        const nextEntry = {
+          conversationId,
+          isPinned:
+            patch.isPinned !== undefined
+              ? Boolean(patch.isPinned)
+              : Boolean(current.isPinned),
+          pinnedAt:
+            patch.isPinned !== undefined
+              ? patch.isPinned
+                ? nowIso
+                : null
+              : current.pinnedAt || null,
+          isFavourite:
+            patch.isFavourite !== undefined
+              ? Boolean(patch.isFavourite)
+              : Boolean(current.isFavourite),
+          isUnread:
+            patch.isUnread !== undefined
+              ? Boolean(patch.isUnread)
+              : Boolean(current.isUnread),
+          mutedUntil:
+            patch.mutedUntil !== undefined
+              ? patch.mutedUntil
+              : current.mutedUntil ?? null,
+          updatedAt: nowIso,
+        };
+        const nextMap = { ...prev, [conversationId]: nextEntry };
+        try {
+          window.localStorage.setItem(storageKey, JSON.stringify(nextMap));
+        } catch {
+          // Ignore storage quota errors.
+        }
+        return nextMap;
+      });
+
+      if (
+        String(conversationId).startsWith("direct:") ||
+        String(conversationId).startsWith("group:")
+      ) {
+        return;
+      }
+
+      try {
+        await fetch("/api/chat/preferences", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ conversationId, ...patch }),
+        });
+      } catch {
+        // Optimistic localStorage state already saved.
+      }
+    },
+    [currentUser.id]
+  );
+
   const acknowledgeReceipt = useCallback(
     async (conversationId, status) => {
       if (!conversationId) return;
       const timestamp = new Date().toISOString();
+
+      if (status === "read") {
+        setUnreadCountByConv((prev) => {
+          if (!prev[conversationId]) return prev;
+          const next = { ...prev };
+          delete next[conversationId];
+          return next;
+        });
+        if (chatPrefsRef.current[conversationId]?.isUnread) {
+          updateConversationPreference(conversationId, { isUnread: false });
+        }
+      }
 
       broadcastToConversation(conversationId, "message_receipt", {
         conversationId,
@@ -761,7 +785,7 @@ export default function ChatWorkspace({
         // Ignore transient receipt failures.
       }
     },
-    [broadcastToConversation, currentUser.id]
+    [broadcastToConversation, currentUser.id, updateConversationPreference]
   );
 
   const loadMessages = useCallback(
@@ -895,68 +919,91 @@ export default function ChatWorkspace({
     };
   }, [loadMessages]);
 
-  const updateConversationPreference = useCallback(
-    async (conversationId, patch) => {
-      if (!conversationId) return;
-      const nowIso = new Date().toISOString();
-      const storageKey = `pingme_chat_prefs_${currentUser.id}`;
+  useEffect(() => {
+    if (!todayDateKey || birthdayUsersToday.length === 0) return;
 
-      setChatPrefs((prev) => {
-        const current = prev[conversationId] || {};
-        const nextEntry = {
-          conversationId,
-          isPinned:
-            patch.isPinned !== undefined
-              ? Boolean(patch.isPinned)
-              : Boolean(current.isPinned),
-          pinnedAt:
-            patch.isPinned !== undefined
-              ? patch.isPinned
-                ? nowIso
-                : null
-              : current.pinnedAt || null,
-          isFavourite:
-            patch.isFavourite !== undefined
-              ? Boolean(patch.isFavourite)
-              : Boolean(current.isFavourite),
-          isUnread:
-            patch.isUnread !== undefined
-              ? Boolean(patch.isUnread)
-              : Boolean(current.isUnread),
-          mutedUntil:
-            patch.mutedUntil !== undefined
-              ? patch.mutedUntil
-              : current.mutedUntil ?? null,
-          updatedAt: nowIso,
-        };
-        const nextMap = { ...prev, [conversationId]: nextEntry };
-        try {
-          window.localStorage.setItem(storageKey, JSON.stringify(nextMap));
-        } catch {
-          // Ignore storage quota errors.
+    const storageKey = `pingme_bday_notified_${currentUser.id}`;
+    let notifiedIds = new Set();
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.dateKey === todayDateKey && Array.isArray(parsed.userIds)) {
+          notifiedIds = new Set(parsed.userIds);
         }
-        return nextMap;
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+
+    const pending = birthdayUsersToday.filter((u) => !notifiedIds.has(u.id));
+    if (pending.length === 0) return;
+
+    pending.forEach((u) => notifiedIds.add(u.id));
+    try {
+      window.localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          dateKey: todayDateKey,
+          userIds: Array.from(notifiedIds),
+        })
+      );
+    } catch {
+      // Ignore storage quota errors.
+    }
+
+    const primary = pending[0];
+    const namesSummary =
+      pending.length === 1
+        ? primary.displayName
+        : `${pending[0].displayName} +${pending.length - 1} more`;
+    const directConv = conversationsRef.current.find(
+      (conv) =>
+        conv.type === "direct" &&
+        conv.participants?.some((p) => p.id === primary.id)
+    );
+
+    const timer = window.setTimeout(() => {
+      playNotificationChime();
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setToastNotification({
+        id: `bday-${todayDateKey}-${primary.id}`,
+        conversationId: directConv?.id || "",
+        userId: primary.id,
+        isBirthday: true,
+        title: `🎂 ${namesSummary} — Birthday Today!`,
+        body: "Wish them a happy birthday!",
+        avatarUrl: primary.avatarUrl || "",
       });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToastNotification(null);
+      }, 7000);
 
-      if (
-        String(conversationId).startsWith("direct:") ||
-        String(conversationId).startsWith("group:")
-      ) {
-        return;
-      }
-
-      try {
-        await fetch("/api/chat/preferences", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ conversationId, ...patch }),
+      pending.forEach((bdayUser) => {
+        const convForUser = conversationsRef.current.find(
+          (conv) =>
+            conv.type === "direct" &&
+            conv.participants?.some((p) => p.id === bdayUser.id)
+        );
+        showBrowserDesktopNotification({
+          title: `🎂 ${bdayUser.displayName}'s Birthday`,
+          body: "Wish them a happy birthday!",
+          icon: bdayUser.avatarUrl || "",
+          conversationId: convForUser?.id || "",
+          onSelectConversation: (convId) => {
+            if (convId) {
+              setActiveConversationId(convId);
+              loadMessages(convId);
+            }
+          },
         });
-      } catch {
-        // Optimistic localStorage state already saved.
-      }
-    },
-    [currentUser.id]
-  );
+      });
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [birthdayUsersToday, currentUser.id, loadMessages, todayDateKey]);
 
   const notifyIncomingMessage = useCallback(
     (msg, { allowMembershipIds = null } = {}) => {
@@ -992,6 +1039,11 @@ export default function ChatWorkspace({
         }
         return;
       }
+
+      setUnreadCountByConv((prev) => ({
+        ...prev,
+        [msg.conversation_id]: (prev[msg.conversation_id] || 0) + 1,
+      }));
 
       if (!chatPrefsRef.current[msg.conversation_id]?.isUnread) {
         updateConversationPreference(msg.conversation_id, { isUnread: true });
@@ -2345,7 +2397,10 @@ export default function ChatWorkspace({
     }
   }
 
-  async function handleToggleScreenShare(displaySurface = "monitor") {
+  async function handleToggleScreenShare(
+    displaySurface = "monitor",
+    sourceId = null
+  ) {
     const call = activeCallRef.current;
     if (!call) return;
 
@@ -2356,7 +2411,10 @@ export default function ChatWorkspace({
 
     try {
       setCallError("");
-      const displayStream = await acquireScreenShareStream({ displaySurface });
+      const displayStream = await acquireScreenShareStream({
+        displaySurface,
+        sourceId,
+      });
       const screenTrack = displayStream.getVideoTracks()[0];
       if (!screenTrack) return;
 
@@ -3028,8 +3086,18 @@ export default function ChatWorkspace({
   }
 
   function handleToggleUnreadChat(conversationId) {
-    const current = Boolean(chatPrefs[conversationId]?.isUnread);
-    updateConversationPreference(conversationId, { isUnread: !current });
+    const currentlyUnread =
+      Boolean(chatPrefs[conversationId]?.isUnread) ||
+      (unreadCountByConv[conversationId] || 0) > 0;
+    if (currentlyUnread) {
+      setUnreadCountByConv((prev) => {
+        if (!prev[conversationId]) return prev;
+        const next = { ...prev };
+        delete next[conversationId];
+        return next;
+      });
+    }
+    updateConversationPreference(conversationId, { isUnread: !currentlyUnread });
   }
 
   function handleSetMuteChatUntil(conversationId, mutedUntil) {
@@ -3380,11 +3448,27 @@ export default function ChatWorkspace({
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
+  const dedupedConversations = useMemo(
+    () => dedupeDirectConversations(conversations, currentUser.id),
+    [conversations, currentUser.id]
+  );
+
+  const unreadTabCount = useMemo(
+    () =>
+      countUnreadConversations(
+        dedupedConversations,
+        chatPrefs,
+        unreadCountByConv
+      ),
+    [dedupedConversations, chatPrefs, unreadCountByConv]
+  );
+
   const filteredConversations = filterConversationsWithPreferences(
-    dedupeDirectConversations(conversations, currentUser.id),
+    dedupedConversations,
     {
       filterTab,
       prefsByConvId: chatPrefs,
+      unreadCountByConv,
       searchQuery: normalizedQuery,
       getDisplay: (conv) => getConversationDisplay(conv, currentUser.id),
     }
@@ -3480,6 +3564,15 @@ export default function ChatWorkspace({
           }
           if (convId) {
             setActiveConversationId(convId);
+            setUnreadCountByConv((prev) => {
+              if (!prev[convId]) return prev;
+              const next = { ...prev };
+              delete next[convId];
+              return next;
+            });
+            if (chatPrefs[convId]?.isUnread) {
+              updateConversationPreference(convId, { isUnread: false });
+            }
             if (
               !String(convId).startsWith("direct:") &&
               !String(convId).startsWith("group:")
@@ -3753,12 +3846,23 @@ export default function ChatWorkspace({
                   key={tab.id}
                   type="button"
                   onClick={() => setFilterTab(tab.id)}
-                  className={`rounded-full px-3 py-1.5 text-xs font-medium transition cursor-pointer ${active
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition cursor-pointer ${active
                     ? "bg-[#111111] dark:bg-[#0b8457] text-white"
                     : "bg-neutral-100 dark:bg-[#202c33] text-neutral-600 dark:text-neutral-300 border border-transparent dark:border-neutral-700/60 hover:bg-neutral-200 dark:hover:bg-[#2a3942]"
                     }`}
                 >
-                  {tab.label}
+                  <span>{tab.label}</span>
+                  {tab.id === "unread" && unreadTabCount > 0 && (
+                    <span
+                      className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold leading-none ${
+                        active
+                          ? "bg-white text-[#0b8457]"
+                          : "bg-[#00a884] text-white"
+                      }`}
+                    >
+                      {unreadTabCount > 99 ? "99+" : unreadTabCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -4156,12 +4260,21 @@ export default function ChatWorkspace({
                 const pref = chatPrefs[conv.id] || {};
                 const isPinned = Boolean(pref.isPinned);
                 const isFavourite = Boolean(pref.isFavourite);
-                const isUnread = Boolean(pref.isUnread);
+                const rowUnreadCount = unreadCountByConv[conv.id] || 0;
+                const isUnread = Boolean(pref.isUnread) || rowUnreadCount > 0;
                 const isMuted = isConversationMuted(pref);
 
                 const openThisConversation = () => {
                   setActiveConversationId(conv.id);
-                  if (isUnread) {
+                  if (rowUnreadCount > 0) {
+                    setUnreadCountByConv((prev) => {
+                      if (!prev[conv.id]) return prev;
+                      const next = { ...prev };
+                      delete next[conv.id];
+                      return next;
+                    });
+                  }
+                  if (pref.isUnread) {
                     updateConversationPreference(conv.id, { isUnread: false });
                   }
                   if (
@@ -4286,12 +4399,19 @@ export default function ChatWorkspace({
                               </svg>
                             </span>
                           )}
-                          {isUnread && (
+                          {rowUnreadCount > 0 ? (
+                            <span
+                              title={`${rowUnreadCount} unread message${rowUnreadCount > 1 ? "s" : ""}`}
+                              className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#00a884] text-white text-[11px] font-bold flex items-center justify-center leading-none"
+                            >
+                              {rowUnreadCount > 99 ? "99+" : rowUnreadCount}
+                            </span>
+                          ) : isUnread ? (
                             <span
                               title="Unread"
                               className="h-2.5 w-2.5 rounded-full bg-[#00a884]"
                             />
-                          )}
+                          ) : null}
                           <button
                             type="button"
                             aria-label={`More options for ${title}`}
@@ -4958,7 +5078,12 @@ export default function ChatWorkspace({
         menuState={chatContextMenu}
         preference={
           chatContextMenu?.conversation?.id
-            ? chatPrefs[chatContextMenu.conversation.id]
+            ? {
+                ...(chatPrefs[chatContextMenu.conversation.id] || {}),
+                isUnread:
+                  Boolean(chatPrefs[chatContextMenu.conversation.id]?.isUnread) ||
+                  (unreadCountByConv[chatContextMenu.conversation.id] || 0) > 0,
+              }
             : null
         }
         onClose={() => setChatContextMenu(null)}

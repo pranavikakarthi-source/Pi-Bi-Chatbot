@@ -162,7 +162,7 @@ export async function listUserConversations(
     };
   }
 
-  const [partRes, msgRes] = await Promise.all([
+  const [partRes, msgRes, unreadRes] = await Promise.all([
     adminSupabase
       .from("conversation_participants")
       .select("*")
@@ -173,6 +173,12 @@ export async function listUserConversations(
       .in("conversation_id", allFetchedIds)
       .order("created_at", { ascending: false })
       .limit(Math.max(80, allFetchedIds.length * 6)),
+    adminSupabase
+      .from("messages")
+      .select("conversation_id, deleted_for_user_ids, deleted_for_everyone_at")
+      .in("conversation_id", allFetchedIds)
+      .neq("sender_id", userId)
+      .is("read_at", null),
   ]);
 
   const participantsByConv = new Map();
@@ -193,6 +199,15 @@ export async function listUserConversations(
     }
   });
 
+  const unreadCountByConv = new Map();
+  (unreadRes.data || []).forEach((row) => {
+    if (isMessageDeletedForUser(row, userId)) return;
+    unreadCountByConv.set(
+      row.conversation_id,
+      (unreadCountByConv.get(row.conversation_id) || 0) + 1
+    );
+  });
+
   const hydratedAll = dedupeDirectConversations(
     allFetched.map((conv) => ({
       id: conv.id,
@@ -203,6 +218,7 @@ export async function listUserConversations(
       lastMessageAt: conv.last_message_at,
       participants: participantsByConv.get(conv.id) || [],
       lastMessage: lastMessageByConv.get(conv.id) || null,
+      unreadCount: unreadCountByConv.get(conv.id) || 0,
     })),
     userId
   );

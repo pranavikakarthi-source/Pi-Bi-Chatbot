@@ -87,6 +87,10 @@ export default function CallOverlay({
   const [sidePanelTab, setSidePanelTab] = useState(null); // null | "participants" | "chat"
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [showScreenSharePicker, setShowScreenSharePicker] = useState(false);
+  const [desktopSources, setDesktopSources] = useState([]);
+  const [desktopPickerTab, setDesktopPickerTab] = useState("screen");
+  const [selectedDesktopSourceId, setSelectedDesktopSourceId] = useState("");
+  const [isLoadingDesktopSources, setIsLoadingDesktopSources] = useState(false);
   const [pinnedUserId, setPinnedUserId] = useState(null);
   const [callChatInput, setCallChatInput] = useState("");
   const [participantQuery, setParticipantQuery] = useState("");
@@ -387,6 +391,54 @@ export default function CallOverlay({
     if (!trimmed || !onSendCallMessage) return;
     setCallChatInput("");
     await onSendCallMessage(trimmed);
+  }
+
+  async function handleShareButtonClick() {
+    if (isScreenSharing) {
+      setShowScreenSharePicker(false);
+      onToggleScreenShare?.();
+      return;
+    }
+
+    if (showScreenSharePicker) {
+      setShowScreenSharePicker(false);
+      return;
+    }
+
+    const hasElectronSourcesApi =
+      typeof window !== "undefined" &&
+      typeof window.electronAPI?.getDesktopSources === "function";
+
+    if (hasElectronSourcesApi) {
+      setShowScreenSharePicker(true);
+      setIsLoadingDesktopSources(true);
+      try {
+        const list = await window.electronAPI.getDesktopSources(["screen", "window"]);
+        const safeList = Array.isArray(list) ? list : [];
+        setDesktopSources(safeList);
+        const firstScreen = safeList.find((s) => s.kind === "screen");
+        const firstWindow = safeList.find((s) => s.kind === "window");
+        if (firstScreen) {
+          setDesktopPickerTab("screen");
+          setSelectedDesktopSourceId(firstScreen.id);
+        } else if (firstWindow) {
+          setDesktopPickerTab("window");
+          setSelectedDesktopSourceId(firstWindow.id);
+        } else {
+          setSelectedDesktopSourceId("");
+        }
+      } catch {
+        setDesktopSources([]);
+        setSelectedDesktopSourceId("");
+      } finally {
+        setIsLoadingDesktopSources(false);
+      }
+      return;
+    }
+
+    setDesktopSources([]);
+    setSelectedDesktopSourceId("");
+    setShowScreenSharePicker(true);
   }
 
   return (
@@ -771,67 +823,190 @@ export default function CallOverlay({
                 className="fixed inset-0 z-10"
                 onClick={() => setShowScreenSharePicker(false)}
               />
-              <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-20 w-72 rounded-2xl border border-white/15 bg-[#162028]/95 p-3 shadow-2xl backdrop-blur-md">
-                <div className="flex items-center justify-between gap-2 mb-2 px-1">
-                  <p className="text-xs font-semibold text-white">
-                    Choose what to share
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setShowScreenSharePicker(false)}
-                    className="text-xs text-neutral-400 hover:text-white cursor-pointer"
-                    aria-label="Close screen share options"
-                  >
-                    ✕
-                  </button>
-                </div>
-                <div className="space-y-1.5">
-                  {[
-                    {
-                      id: "monitor",
-                      title: "Entire Screen",
-                      desc: "Full screen of your monitor",
-                      badge: "Full Screen",
-                    },
-                    {
-                      id: "window",
-                      title: "App Window",
-                      desc: "Share a single open window",
-                      badge: null,
-                    },
-                    {
-                      id: "browser",
-                      title: "Browser Tab",
-                      desc: "Share only one browser tab",
-                      badge: null,
-                    },
-                  ].map((opt) => (
+              {typeof window !== "undefined" &&
+              typeof window.electronAPI?.getDesktopSources === "function" ? (
+                <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 w-[560px] max-w-[calc(100vw-2rem)] rounded-2xl border border-white/15 bg-[#1b242b] p-4 shadow-2xl">
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <div>
+                      <p className="text-sm font-semibold text-white">
+                        Choose what to share with PingMe
+                      </p>
+                      <p className="text-xs text-neutral-400">
+                        Select your Entire Screen or a specific Window before sharing.
+                      </p>
+                    </div>
                     <button
-                      key={opt.id}
                       type="button"
-                      onClick={() => {
-                        setShowScreenSharePicker(false);
-                        onToggleScreenShare?.(opt.id);
-                      }}
-                      className="w-full rounded-xl border border-white/10 bg-white/5 hover:bg-[#2b8c98]/25 hover:border-[#2b8c98]/60 px-3 py-2 text-left transition cursor-pointer flex items-center justify-between gap-2"
+                      onClick={() => setShowScreenSharePicker(false)}
+                      className="text-sm text-neutral-400 hover:text-white cursor-pointer px-1.5"
+                      aria-label="Close screen share picker"
                     >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-white">
-                          {opt.title}
-                        </p>
-                        <p className="text-[11px] text-neutral-400 truncate">
-                          {opt.desc}
-                        </p>
-                      </div>
-                      {opt.badge && (
-                        <span className="shrink-0 rounded-full bg-[#2b8c98] px-2 py-0.5 text-[10px] font-semibold text-white">
-                          {opt.badge}
-                        </span>
-                      )}
+                      ✕
                     </button>
-                  ))}
+                  </div>
+
+                  {/* Electron Picker Tabs: Entire Screen | Window */}
+                  <div className="flex border-b border-white/10 mb-3 gap-4">
+                    {[
+                      { id: "screen", label: "Entire Screen" },
+                      { id: "window", label: "Window" },
+                    ].map((tab) => {
+                      const active = desktopPickerTab === tab.id;
+                      const tabSources = desktopSources.filter((s) => s.kind === tab.id);
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => {
+                            setDesktopPickerTab(tab.id);
+                            if (tabSources.length > 0) {
+                              setSelectedDesktopSourceId(tabSources[0].id);
+                            }
+                          }}
+                          className={`pb-2 text-xs font-semibold border-b-2 transition cursor-pointer ${
+                            active
+                              ? "border-[#2b8c98] text-[#4eb8c7]"
+                              : "border-transparent text-neutral-400 hover:text-white"
+                          }`}
+                        >
+                          {tab.label} ({tabSources.length})
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Source Thumbnails */}
+                  {isLoadingDesktopSources ? (
+                    <div className="py-10 text-center text-xs text-neutral-400">
+                      Loading screens and windows...
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3 max-h-64 overflow-y-auto pr-1">
+                      {desktopSources
+                        .filter((s) => s.kind === desktopPickerTab)
+                        .map((src) => {
+                          const selected = selectedDesktopSourceId === src.id;
+                          return (
+                            <button
+                              key={src.id}
+                              type="button"
+                              onClick={() => setSelectedDesktopSourceId(src.id)}
+                              className={`rounded-xl border p-2 text-left transition cursor-pointer ${
+                                selected
+                                  ? "border-[#2b8c98] bg-[#2b8c98]/15 ring-2 ring-[#2b8c98]/40"
+                                  : "border-white/10 bg-black/25 hover:border-white/30"
+                              }`}
+                            >
+                              <div className="aspect-video w-full rounded-lg overflow-hidden bg-black flex items-center justify-center mb-1.5">
+                                {src.thumbnailDataUrl ? (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img
+                                    src={src.thumbnailDataUrl}
+                                    alt={src.name}
+                                    className="h-full w-full object-contain"
+                                  />
+                                ) : (
+                                  <span className="text-[11px] text-neutral-500">
+                                    Preview unavailable
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs font-medium text-white truncate">
+                                {src.name}
+                              </p>
+                            </button>
+                          );
+                        })}
+                    </div>
+                  )}
+
+                  <div className="mt-4 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowScreenSharePicker(false)}
+                      className="rounded-full border border-white/15 px-4 py-1.5 text-xs font-medium text-neutral-300 hover:bg-white/10 transition cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!selectedDesktopSourceId}
+                      onClick={() => {
+                        const chosenId = selectedDesktopSourceId;
+                        const surface =
+                          desktopPickerTab === "window" ? "window" : "monitor";
+                        setShowScreenSharePicker(false);
+                        onToggleScreenShare?.(surface, chosenId);
+                      }}
+                      className="rounded-full bg-[#2b8c98] hover:bg-[#237782] disabled:opacity-45 disabled:cursor-not-allowed px-5 py-1.5 text-xs font-semibold text-white transition cursor-pointer"
+                    >
+                      Share
+                    </button>
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-20 w-72 rounded-2xl border border-white/15 bg-[#162028]/95 p-3 shadow-2xl backdrop-blur-md">
+                  <div className="flex items-center justify-between gap-2 mb-2 px-1">
+                    <p className="text-xs font-semibold text-white">
+                      Choose what to share
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowScreenSharePicker(false)}
+                      className="text-xs text-neutral-400 hover:text-white cursor-pointer"
+                      aria-label="Close screen share options"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {[
+                      {
+                        id: "monitor",
+                        title: "Entire Screen",
+                        desc: "Full screen of your monitor",
+                        badge: "Full Screen",
+                      },
+                      {
+                        id: "window",
+                        title: "App Window",
+                        desc: "Share a single open window",
+                        badge: null,
+                      },
+                      {
+                        id: "browser",
+                        title: "Browser Tab",
+                        desc: "Share only one browser tab",
+                        badge: null,
+                      },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setShowScreenSharePicker(false);
+                          onToggleScreenShare?.(opt.id);
+                        }}
+                        className="w-full rounded-xl border border-white/10 bg-white/5 hover:bg-[#2b8c98]/25 hover:border-[#2b8c98]/60 px-3 py-2 text-left transition cursor-pointer flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white">
+                            {opt.title}
+                          </p>
+                          <p className="text-[11px] text-neutral-400 truncate">
+                            {opt.desc}
+                          </p>
+                        </div>
+                        {opt.badge && (
+                          <span className="shrink-0 rounded-full bg-[#2b8c98] px-2 py-0.5 text-[10px] font-semibold text-white">
+                            {opt.badge}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </>
           )}
           <div className="inline-flex flex-wrap items-center justify-center gap-3 sm:gap-4 rounded-[28px] border border-white/10 bg-[#182128]/95 px-5 py-3 shadow-2xl backdrop-blur-md">
@@ -957,14 +1132,7 @@ export default function CallOverlay({
             {/* Screen Share */}
             <button
               type="button"
-              onClick={() => {
-                if (isScreenSharing) {
-                  setShowScreenSharePicker(false);
-                  onToggleScreenShare?.();
-                } else {
-                  setShowScreenSharePicker((prev) => !prev);
-                }
-              }}
+              onClick={handleShareButtonClick}
               title={isScreenSharing ? "Stop sharing" : "Share screen"}
               className="flex flex-col items-center gap-1 cursor-pointer group"
             >

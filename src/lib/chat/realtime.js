@@ -309,14 +309,22 @@ export function sortConversationsWithPreferences(conversations, prefsByConvId = 
 
 export function filterConversationsWithPreferences(
   conversations,
-  { filterTab = "all", prefsByConvId = {}, searchQuery = "", getDisplay }
+  {
+    filterTab = "all",
+    prefsByConvId = {},
+    unreadCountByConv = {},
+    searchQuery = "",
+    getDisplay,
+  }
 ) {
   const normalizedQuery = String(searchQuery || "").trim().toLowerCase();
   const filtered = (Array.isArray(conversations) ? conversations : []).filter((conv) => {
     const pref = prefsByConvId[conv?.id];
+    const hasUnread =
+      Boolean(pref?.isUnread) || (unreadCountByConv?.[conv?.id] || 0) > 0;
     if (filterTab === "direct" && conv.type !== "direct") return false;
     if (filterTab === "group" && conv.type !== "group") return false;
-    if (filterTab === "unread" && !pref?.isUnread) return false;
+    if (filterTab === "unread" && !hasUnread) return false;
     if (filterTab === "favourites" && !pref?.isFavourite) return false;
 
     if (!normalizedQuery) return true;
@@ -332,6 +340,20 @@ export function filterConversationsWithPreferences(
   });
 
   return sortConversationsWithPreferences(filtered, prefsByConvId);
+}
+
+export function countUnreadConversations(
+  conversations,
+  prefsByConvId = {},
+  unreadCountByConv = {}
+) {
+  if (!Array.isArray(conversations)) return 0;
+  return conversations.reduce((count, conv) => {
+    if (!conv?.id) return count;
+    const isMarkedUnread = Boolean(prefsByConvId?.[conv.id]?.isUnread);
+    const msgCount = unreadCountByConv?.[conv.id] ?? conv.unreadCount ?? 0;
+    return isMarkedUnread || msgCount > 0 ? count + 1 : count;
+  }, 0);
 }
 
 export function parseDobDayMonth(dobStr) {

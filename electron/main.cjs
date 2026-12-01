@@ -20,6 +20,7 @@ let mainWindow = null;
 let tray = null;
 let isQuitting = false;
 let preferredDisplaySurface = "monitor";
+let selectedDesktopSourceId = null;
 
 function normalizeUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
@@ -80,6 +81,13 @@ function createTray() {
     {
       label: "Open PingMe",
       click: () => showAndFocusWindow(),
+    },
+    {
+      label: "Reload App (Clear Cache)",
+      click: () => {
+        showAndFocusWindow();
+        mainWindow?.webContents?.reloadIgnoringCache();
+      },
     },
     { type: "separator" },
     {
@@ -192,6 +200,33 @@ if (!gotSingleInstanceLock) {
       return preferredDisplaySurface;
     });
 
+    ipcMain.handle("set-selected-desktop-source", (_event, sourceId) => {
+      selectedDesktopSourceId =
+        typeof sourceId === "string" && sourceId.trim() ? sourceId.trim() : null;
+      return selectedDesktopSourceId;
+    });
+
+    ipcMain.handle("get-desktop-sources", async (_event, types) => {
+      try {
+        const requestedTypes = Array.isArray(types) && types.length > 0
+          ? types.filter((t) => t === "screen" || t === "window")
+          : ["screen", "window"];
+        const sources = await desktopCapturer.getSources({
+          types: requestedTypes.length > 0 ? requestedTypes : ["screen", "window"],
+          thumbnailSize: { width: 420, height: 240 },
+          fetchWindowIcons: false,
+        });
+        return sources.map((src) => ({
+          id: src.id,
+          name: src.name,
+          kind: String(src.id || "").startsWith("screen:") ? "screen" : "window",
+          thumbnailDataUrl: src.thumbnail?.toDataURL?.() || "",
+        }));
+      } catch {
+        return [];
+      }
+    });
+
     if (session.defaultSession.setDisplayMediaRequestHandler) {
       session.defaultSession.setDisplayMediaRequestHandler(
         async (_request, callback) => {
@@ -201,12 +236,24 @@ if (!gotSingleInstanceLock) {
             const sources = await desktopCapturer.getSources({
               types,
             });
+            const requestedId = selectedDesktopSourceId;
+            selectedDesktopSourceId = null;
+
+            if (requestedId) {
+              const matched = sources.find((s) => s.id === requestedId);
+              if (matched) {
+                callback({ video: matched });
+                return;
+              }
+            }
+
             if (sources.length > 0) {
               callback({ video: sources[0] });
             } else {
               callback({});
             }
           } catch {
+            selectedDesktopSourceId = null;
             callback({});
           }
         }
