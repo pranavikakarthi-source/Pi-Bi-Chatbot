@@ -17,7 +17,7 @@
     "electron:dist": "electron-builder --win"
   },
   "build": {
-    "appId": "com.pingme.desktop",
+    "appId": "com.pingme.app",
     "productName": "PingMe",
     "directories": {
       "output": "dist-electron"

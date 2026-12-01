@@ -14,7 +14,9 @@ const {
   Tray,
 } = require("electron");
 
-const APP_USER_MODEL_ID = "com.pingme.desktop";
+const APP_USER_MODEL_ID = "com.pingme.app";
+
+app.setName("PingMe");
 
 let mainWindow = null;
 let tray = null;
@@ -81,6 +83,21 @@ function createTray() {
     {
       label: "Open PingMe",
       click: () => showAndFocusWindow(),
+    },
+    {
+      label: "PingMe Chat",
+      click: () => {
+        showAndFocusWindow();
+        mainWindow?.loadURL(getAppUrl());
+      },
+    },
+    {
+      label: "Admin Panel",
+      click: () => {
+        showAndFocusWindow();
+        const adminUrl = new URL("/admin/login", getAppUrl()).toString();
+        mainWindow?.loadURL(adminUrl);
+      },
     },
     {
       label: "Reload App (Clear Cache)",
@@ -176,21 +193,29 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    app.setName("PingMe");
     if (process.platform === "win32") {
       app.setAppUserModelId(APP_USER_MODEL_ID);
     }
 
+    const allowedPermissions = new Set([
+      "media",
+      "mediaKeySystem",
+      "audioCapture",
+      "videoCapture",
+      "notifications",
+      "display-capture",
+    ]);
+
+    if (session.defaultSession.setPermissionCheckHandler) {
+      session.defaultSession.setPermissionCheckHandler(
+        (_webContents, permission) => allowedPermissions.has(permission)
+      );
+    }
+
     session.defaultSession.setPermissionRequestHandler(
       (_webContents, permission, callback) => {
-        const allowed = new Set([
-          "media",
-          "mediaKeySystem",
-          "audioCapture",
-          "videoCapture",
-          "notifications",
-          "display-capture",
-        ]);
-        callback(allowed.has(permission));
+        callback(allowedPermissions.has(permission));
       }
     );
 

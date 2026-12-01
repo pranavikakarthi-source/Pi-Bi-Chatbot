@@ -211,6 +211,15 @@ export default function AuthForm() {
           >
             {isLoading ? "Logging in..." : "Login"}
           </button>
+
+          <p className="text-center text-xs text-neutral-500 dark:text-neutral-400">
+            <Link
+              href="/admin/login"
+              className="font-medium text-[#5b46e5] dark:text-[#818cf8] hover:underline"
+            >
+              Admin Panel Login →
+            </Link>
+          </p>
         </form>
       </div>
     </AuthBoxShell>

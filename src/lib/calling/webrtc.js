@@ -116,10 +116,7 @@ export async function acquireScreenShareStream({
   displaySurface = "monitor",
   sourceId = null,
 } = {}) {
-  if (
-    typeof navigator === "undefined" ||
-    !navigator.mediaDevices?.getDisplayMedia
-  ) {
+  if (typeof navigator === "undefined" || !navigator.mediaDevices) {
     throw new Error("Screen sharing is not supported on this device.");
   }
 
@@ -127,6 +124,36 @@ export async function acquireScreenShareStream({
     typeof window !== "undefined" && Boolean(window.electronAPI?.isElectron);
 
   if (isElectron) {
+    let resolvedSourceId = sourceId || null;
+
+    if (!resolvedSourceId && window.electronAPI?.getDesktopSources) {
+      try {
+        const targetType = displaySurface === "window" ? "window" : "screen";
+        const sources = await window.electronAPI.getDesktopSources([targetType]);
+        if (Array.isArray(sources) && sources.length > 0) {
+          resolvedSourceId = sources[0].id;
+        }
+      } catch {
+        // Ignore and continue to fallback.
+      }
+    }
+
+    if (resolvedSourceId && navigator.mediaDevices?.getUserMedia) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            mandatory: {
+              chromeMediaSource: "desktop",
+              chromeMediaSourceId: resolvedSourceId,
+            },
+          },
+        });
+      } catch {
+        // Continue to getDisplayMedia fallback if chromeMediaSource capture failed.
+      }
+    }
+
     if (window.electronAPI?.setScreenShareSurface) {
       try {
         await window.electronAPI.setScreenShareSurface(displaySurface);
@@ -135,41 +162,32 @@ export async function acquireScreenShareStream({
       }
     }
 
-    if (sourceId && window.electronAPI?.setSelectedDesktopSource) {
+    if (resolvedSourceId && window.electronAPI?.setSelectedDesktopSource) {
       try {
-        await window.electronAPI.setSelectedDesktopSource(sourceId);
+        await window.electronAPI.setSelectedDesktopSource(resolvedSourceId);
       } catch {
         // Ignore Electron IPC failures.
       }
     }
 
-    try {
-      return await navigator.mediaDevices.getDisplayMedia({
+    if (navigator.mediaDevices?.getDisplayMedia) {
+      return navigator.mediaDevices.getDisplayMedia({
         video: true,
         audio: false,
       });
-    } catch (electronDisplayErr) {
-      // Fallback for Electron desktop capture via chromeMediaSourceId when getDisplayMedia rejects.
-      if (sourceId && navigator.mediaDevices?.getUserMedia) {
-        return navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: {
-            mandatory: {
-              chromeMediaSource: "desktop",
-              chromeMediaSourceId: sourceId,
-            },
-          },
-        });
-      }
-      throw electronDisplayErr;
     }
+
+    throw new Error("Screen sharing is not supported in this desktop session.");
+  }
+
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    throw new Error("Screen sharing is not supported on this browser.");
   }
 
   const constraints = buildDisplayMediaConstraints(displaySurface);
   try {
     return await navigator.mediaDevices.getDisplayMedia(constraints);
   } catch (err) {
-    // Preserve explicit user cancellation; otherwise retry with plain video constraint.
     if (
       err instanceof Error &&
       (err.name === "NotAllowedError" || err.name === "AbortError")
