@@ -426,3 +426,123 @@ export function formatBirthdayWishMessage(user) {
   const name = user?.displayName || user?.fullName || user?.username || "friend";
   return `Happy Birthday, ${name}! 🎂🎉🥳`;
 }
+
+export function getBirthdaysOnDateKey(users, dateKey) {
+  if (!Array.isArray(users) || !dateKey) return [];
+  const seen = new Set();
+  const result = [];
+  for (const user of users) {
+    if (!user?.id || seen.has(user.id)) continue;
+    if (isBirthdayToday(user.dateOfBirth, dateKey)) {
+      seen.add(user.id);
+      result.push(user);
+    }
+  }
+  return result;
+}
+
+export function buildCalendarMonthGrid(year, monthIndex) {
+  const firstDay = new Date(year, monthIndex, 1);
+  const startDow = firstDay.getDay(); // 0 = Sun
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const prevMonthDays = new Date(year, monthIndex, 0).getDate();
+
+  const cells = [];
+  const totalCells = Math.ceil((startDow + daysInMonth) / 7) * 7;
+
+  for (let i = 0; i < totalCells; i += 1) {
+    const dayOffset = i - startDow + 1;
+    let cellYear = year;
+    let cellMonth = monthIndex;
+    let dayNum = dayOffset;
+    let inCurrentMonth = true;
+
+    if (dayOffset <= 0) {
+      inCurrentMonth = false;
+      cellMonth -= 1;
+      if (cellMonth < 0) {
+        cellMonth = 11;
+        cellYear -= 1;
+      }
+      dayNum = prevMonthDays + dayOffset;
+    } else if (dayOffset > daysInMonth) {
+      inCurrentMonth = false;
+      cellMonth += 1;
+      if (cellMonth > 11) {
+        cellMonth = 0;
+        cellYear += 1;
+      }
+      dayNum = dayOffset - daysInMonth;
+    }
+
+    const yyyy = cellYear;
+    const mm = String(cellMonth + 1).padStart(2, "0");
+    const dd = String(dayNum).padStart(2, "0");
+    cells.push({
+      dateKey: `${yyyy}-${mm}-${dd}`,
+      day: dayNum,
+      inCurrentMonth,
+    });
+  }
+
+  return cells;
+}
+
+export function parseTimeLabelToMinutes(timeLabel) {
+  const raw = String(timeLabel || "").trim();
+  if (!raw) return null;
+
+  // Match 12-hour format like "12:00 PM" or "9:30 am"
+  const m12 = /^(\d{1,2}):(\d{2})\s*(am|pm)$/i.exec(raw);
+  if (m12) {
+    let hh = Number(m12[1]);
+    const mm = Number(m12[2]);
+    const period = m12[3].toLowerCase();
+    if (hh < 1 || hh > 12 || mm < 0 || mm > 59) return null;
+    if (period === "am") {
+      hh = hh === 12 ? 0 : hh;
+    } else {
+      hh = hh === 12 ? 12 : hh + 12;
+    }
+    return hh * 60 + mm;
+  }
+
+  // Match 24-hour format like "14:30" or "09:05"
+  const m24 = /^(\d{1,2}):(\d{2})$/.exec(raw);
+  if (m24) {
+    const hh = Number(m24[1]);
+    const mm = Number(m24[2]);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+    return hh * 60 + mm;
+  }
+
+  return null;
+}
+
+export function getDueCalendarNotes(notes, nowDate = new Date()) {
+  if (!Array.isArray(notes) || notes.length === 0) return [];
+  const todayKey = getLocalDateKey(nowDate);
+  const nowMinutes = nowDate.getHours() * 60 + nowDate.getMinutes();
+
+  return notes.filter((note) => {
+    if (!note || note.isCompleted) return false;
+    if (note.noteDate !== todayKey) return false;
+
+    const targetMinutes = parseTimeLabelToMinutes(note.timeLabel);
+    if (targetMinutes === null) return false;
+    if (nowMinutes < targetMinutes) return false;
+
+    // Do not fire retroactively if the note was created on the same day after that time already passed.
+    if (note.createdAt) {
+      const created = new Date(note.createdAt);
+      if (!Number.isNaN(created.getTime()) && getLocalDateKey(created) === todayKey) {
+        const createdMinutes = created.getHours() * 60 + created.getMinutes();
+        if (createdMinutes > targetMinutes) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  });
+}

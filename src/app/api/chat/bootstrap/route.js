@@ -44,13 +44,13 @@ export async function GET() {
     const [convPage, { callLogs }, cachedNewChats] = await Promise.all([
       listUserConversations(adminSupabase, user.id, usersById, {
         offset: 0,
-        limit: 10,
+        limit: 25,
       }),
       listUserCallLogs(adminSupabase, user.id),
       getCachedNewChats(user.id),
     ]);
 
-    await setCachedJson(getConvsPageCacheKey(user.id, 0, 10), convPage, 45);
+    await setCachedJson(getConvsPageCacheKey(user.id, 0, 25), convPage, 45);
 
     const seenIds = new Set(convPage.conversations.map((c) => c.id));
     const mergedConversations = dedupeDirectConversations(
@@ -59,7 +59,7 @@ export async function GET() {
         ...cachedNewChats.filter((c) => c?.id && !seenIds.has(c.id)),
       ],
       user.id
-    ).slice(0, 10);
+    ).slice(0, 25);
 
     return NextResponse.json({
       ok: true,

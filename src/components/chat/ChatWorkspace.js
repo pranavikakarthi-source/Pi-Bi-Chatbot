@@ -20,13 +20,16 @@ import {
   filterUserCallLogs,
   formatBirthdayWishMessage,
   getBirthdayUsersToday,
+  getDueCalendarNotes,
   getLocalDateKey,
   getUserEventsChannelName,
+  isBirthdayToday,
   isCallParticipant,
   isConversationMember,
   isConversationMuted,
   isMessageDeletedForUser,
 } from "@/lib/chat/realtime";
+import CalendarNotesModal from "./CalendarNotesModal";
 import ChatContextMenu from "./ChatContextMenu";
 import DeleteMessageModal from "./DeleteMessageModal";
 import EmojiPickerPopover from "./EmojiPickerPopover";
@@ -226,6 +229,9 @@ export default function ChatWorkspace({
   });
   const [chatContextMenu, setChatContextMenu] = useState(null);
   const [todayDateKey, setTodayDateKey] = useState("");
+  const [nowClockTs, setNowClockTs] = useState(0);
+  const [isCalendarOpen, setIsCalendarOpen] = useState(false);
+  const [calendarNotes, setCalendarNotes] = useState([]);
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
   const [isInfoDrawerOpen, setIsInfoDrawerOpen] = useState(false);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
@@ -373,22 +379,55 @@ export default function ChatWorkspace({
     let cancelled = false;
     const syncDateKey = () => {
       if (cancelled) return;
-      const nextKey = getLocalDateKey();
+      const now = new Date();
+      const nextKey = getLocalDateKey(now);
       setTodayDateKey((prev) => (prev === nextKey ? prev : nextKey));
+      setNowClockTs(now.getTime());
     };
 
     Promise.resolve().then(syncDateKey);
-    const intervalId = window.setInterval(syncDateKey, 60_000);
+    const intervalId = window.setInterval(syncDateKey, 10_000);
     return () => {
       cancelled = true;
       window.clearInterval(intervalId);
     };
   }, []);
 
-  const birthdayUsersToday = useMemo(
-    () => getBirthdayUsersToday(users, currentUser.id, todayDateKey),
-    [users, currentUser.id, todayDateKey]
+  const birthdayUsersToday = useMemo(() => {
+    const peerPool = [
+      ...users,
+      ...conversations.flatMap((c) => c.participants || []),
+    ];
+    return getBirthdayUsersToday(peerPool, currentUser.id, todayDateKey);
+  }, [conversations, users, currentUser.id, todayDateKey]);
+
+  const isSelfBirthdayToday = useMemo(
+    () => Boolean(todayDateKey && isBirthdayToday(currentUser.dateOfBirth, todayDateKey)),
+    [currentUser.dateOfBirth, todayDateKey]
   );
+
+  const todayPendingNotes = useMemo(
+    () =>
+      todayDateKey
+        ? calendarNotes.filter(
+            (n) => n?.noteDate === todayDateKey && !n.isCompleted
+          )
+        : [],
+    [calendarNotes, todayDateKey]
+  );
+
+  const dueTimedNotes = useMemo(
+    () =>
+      nowClockTs
+        ? getDueCalendarNotes(calendarNotes, new Date(nowClockTs))
+        : [],
+    [calendarNotes, nowClockTs]
+  );
+
+  const todayEventCount =
+    birthdayUsersToday.length +
+    (isSelfBirthdayToday ? 1 : 0) +
+    todayPendingNotes.length;
 
   const birthdayUserIdsToday = useMemo(
     () => new Set(birthdayUsersToday.map((u) => u.id)),
@@ -399,6 +438,7 @@ export default function ChatWorkspace({
     let cancelled = false;
     const prefStorageKey = `pingme_chat_prefs_${currentUser.id}`;
     const emojiStorageKey = `pingme_recent_emojis_${currentUser.id}`;
+    const notesStorageKey = `pingme_calendar_notes_${currentUser.id}`;
 
     Promise.resolve().then(() => {
       if (cancelled) return;
@@ -419,6 +459,17 @@ export default function ChatWorkspace({
           const parsed = JSON.parse(storedEmojis);
           if (Array.isArray(parsed) && parsed.length > 0) {
             setRecentEmojis(parsed);
+          }
+        }
+      } catch {
+        // Ignore storage read errors.
+      }
+      try {
+        const storedNotes = window.localStorage.getItem(notesStorageKey);
+        if (storedNotes) {
+          const parsed = JSON.parse(storedNotes);
+          if (Array.isArray(parsed)) {
+            setCalendarNotes(parsed);
           }
         }
       } catch {
@@ -447,6 +498,56 @@ export default function ChatWorkspace({
           }
           return merged;
         });
+      })
+      .catch(() => { });
+
+    fetch("/api/calendar/notes", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(async (data) => {
+        if (cancelled || !Array.isArray(data?.notes) || data?.schemaPending) {
+          return;
+        }
+        let localOnly = [];
+        try {
+          const cached = JSON.parse(window.localStorage.getItem(notesStorageKey) || "[]");
+          if (Array.isArray(cached)) {
+            localOnly = cached.filter((n) => String(n?.id || "").startsWith("local-"));
+          }
+        } catch {
+          // Ignore malformed storage.
+        }
+
+        const syncedExtras = [];
+        for (const unsynced of localOnly) {
+          try {
+            const postRes = await fetch("/api/calendar/notes", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                noteDate: unsynced.noteDate,
+                title: unsynced.title,
+                content: unsynced.content || "",
+                timeLabel: unsynced.timeLabel || "",
+                isImportant: Boolean(unsynced.isImportant),
+              }),
+            });
+            const postData = await postRes.json().catch(() => ({}));
+            if (postRes.ok && postData?.note && !postData?.schemaPending) {
+              syncedExtras.push(postData.note);
+            }
+          } catch {
+            // Keep locally if network fails.
+          }
+        }
+
+        if (cancelled) return;
+        const mergedNotes = [...data.notes, ...syncedExtras];
+        setCalendarNotes(mergedNotes);
+        try {
+          window.localStorage.setItem(notesStorageKey, JSON.stringify(mergedNotes));
+        } catch {
+          // Ignore storage quota errors.
+        }
       })
       .catch(() => { });
 
@@ -920,68 +1021,122 @@ export default function ChatWorkspace({
   }, [loadMessages]);
 
   useEffect(() => {
-    if (!todayDateKey || birthdayUsersToday.length === 0) return;
+    if (!todayDateKey) return;
+    if (
+      birthdayUsersToday.length === 0 &&
+      !isSelfBirthdayToday &&
+      todayPendingNotes.length === 0
+    ) {
+      return;
+    }
 
     const storageKey = `pingme_bday_notified_${currentUser.id}`;
-    let notifiedIds = new Set();
+    let notifiedBdayIds = new Set();
+    let notifiedNoteIds = new Set();
     try {
       const raw = window.localStorage.getItem(storageKey);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed?.dateKey === todayDateKey && Array.isArray(parsed.userIds)) {
-          notifiedIds = new Set(parsed.userIds);
+        if (parsed?.dateKey === todayDateKey) {
+          if (Array.isArray(parsed.userIds)) {
+            notifiedBdayIds = new Set(parsed.userIds);
+          }
+          if (Array.isArray(parsed.noteIds)) {
+            notifiedNoteIds = new Set(parsed.noteIds);
+          }
         }
       }
     } catch {
       // Ignore storage errors.
     }
 
-    const pending = birthdayUsersToday.filter((u) => !notifiedIds.has(u.id));
-    if (pending.length === 0) return;
+    const pendingBirthdays = birthdayUsersToday.filter(
+      (u) => !notifiedBdayIds.has(u.id)
+    );
+    const shouldNotifySelf =
+      isSelfBirthdayToday && !notifiedBdayIds.has(currentUser.id);
+    const pendingNotes = todayPendingNotes.filter(
+      (n) => !notifiedNoteIds.has(n.id)
+    );
 
-    pending.forEach((u) => notifiedIds.add(u.id));
+    if (
+      pendingBirthdays.length === 0 &&
+      !shouldNotifySelf &&
+      pendingNotes.length === 0
+    ) {
+      return;
+    }
+
+    pendingBirthdays.forEach((u) => notifiedBdayIds.add(u.id));
+    if (shouldNotifySelf) notifiedBdayIds.add(currentUser.id);
+    pendingNotes.forEach((n) => notifiedNoteIds.add(n.id));
+
     try {
       window.localStorage.setItem(
         storageKey,
         JSON.stringify({
           dateKey: todayDateKey,
-          userIds: Array.from(notifiedIds),
+          userIds: Array.from(notifiedBdayIds),
+          noteIds: Array.from(notifiedNoteIds),
         })
       );
     } catch {
       // Ignore storage quota errors.
     }
 
-    const primary = pending[0];
-    const namesSummary =
-      pending.length === 1
-        ? primary.displayName
-        : `${pending[0].displayName} +${pending.length - 1} more`;
-    const directConv = conversationsRef.current.find(
-      (conv) =>
-        conv.type === "direct" &&
-        conv.participants?.some((p) => p.id === primary.id)
-    );
-
     const timer = window.setTimeout(() => {
       playNotificationChime();
       if (toastTimerRef.current) {
         window.clearTimeout(toastTimerRef.current);
       }
-      setToastNotification({
-        id: `bday-${todayDateKey}-${primary.id}`,
-        conversationId: directConv?.id || "",
-        userId: primary.id,
-        isBirthday: true,
-        title: `🎂 ${namesSummary} — Birthday Today!`,
-        body: "Wish them a happy birthday!",
-        avatarUrl: primary.avatarUrl || "",
-      });
+
+      if (pendingBirthdays.length > 0) {
+        const primary = pendingBirthdays[0];
+        const namesSummary =
+          pendingBirthdays.length === 1
+            ? primary.displayName
+            : `${primary.displayName} +${pendingBirthdays.length - 1} more`;
+        const directConv = conversationsRef.current.find(
+          (conv) =>
+            conv.type === "direct" &&
+            conv.participants?.some((p) => p.id === primary.id)
+        );
+        setToastNotification({
+          id: `bday-${todayDateKey}-${primary.id}`,
+          conversationId: directConv?.id || "",
+          userId: primary.id,
+          isBirthday: true,
+          title: `🎂 ${namesSummary} — Birthday Today!`,
+          body: "Wish them a happy birthday!",
+          avatarUrl: primary.avatarUrl || "",
+        });
+      } else if (shouldNotifySelf) {
+        setToastNotification({
+          id: `bday-self-${todayDateKey}`,
+          openCalendar: true,
+          title: `🎂 Happy Birthday, ${currentUser.displayName}!`,
+          body: "Check your calendar & messages today!",
+          avatarUrl: currentUser.avatarUrl || "",
+        });
+      } else if (pendingNotes.length > 0) {
+        const primaryNote = pendingNotes[0];
+        setToastNotification({
+          id: `note-${todayDateKey}-${primaryNote.id}`,
+          openCalendar: true,
+          title: `📅 Calendar Reminder: ${primaryNote.title}`,
+          body:
+            pendingNotes.length > 1
+              ? `You have ${pendingNotes.length} notes scheduled for today.`
+              : primaryNote.content || primaryNote.timeLabel || "Scheduled for today",
+          avatarUrl: currentUser.avatarUrl || "",
+        });
+      }
+
       toastTimerRef.current = window.setTimeout(() => {
         setToastNotification(null);
       }, 7000);
 
-      pending.forEach((bdayUser) => {
+      pendingBirthdays.forEach((bdayUser) => {
         const convForUser = conversationsRef.current.find(
           (conv) =>
             conv.type === "direct" &&
@@ -1000,10 +1155,35 @@ export default function ChatWorkspace({
           },
         });
       });
+
+      if (shouldNotifySelf) {
+        showBrowserDesktopNotification({
+          title: `🎂 Happy Birthday, ${currentUser.displayName}!`,
+          body: "Have a wonderful day ahead!",
+          icon: currentUser.avatarUrl || "",
+        });
+      }
+
+      pendingNotes.forEach((note) => {
+        showBrowserDesktopNotification({
+          title: `📅 Reminder: ${note.title}`,
+          body: note.content || note.timeLabel || "Scheduled for today in PingMe Calendar",
+          icon: currentUser.avatarUrl || "",
+        });
+      });
     }, 350);
 
     return () => window.clearTimeout(timer);
-  }, [birthdayUsersToday, currentUser.id, loadMessages, todayDateKey]);
+  }, [
+    birthdayUsersToday,
+    currentUser.avatarUrl,
+    currentUser.displayName,
+    currentUser.id,
+    isSelfBirthdayToday,
+    loadMessages,
+    todayDateKey,
+    todayPendingNotes,
+  ]);
 
   const notifyIncomingMessage = useCallback(
     (msg, { allowMembershipIds = null } = {}) => {
@@ -2445,8 +2625,18 @@ export default function ChatWorkspace({
         videoOn: Boolean(isCallVideoOnRef.current),
         screenSharing: true,
       });
-    } catch {
-      setCallError("Screen sharing was cancelled or unavailable.");
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.name === "NotAllowedError" || err.name === "AbortError")
+      ) {
+        return;
+      }
+      setCallError(
+        err instanceof Error && err.message
+          ? `Unable to share screen: ${err.message}`
+          : "Screen sharing was cancelled or unavailable."
+      );
     }
   }
 
@@ -3104,6 +3294,100 @@ export default function ChatWorkspace({
     updateConversationPreference(conversationId, { mutedUntil });
   }
 
+  function saveNotesToStorage(nextNotes) {
+    try {
+      window.localStorage.setItem(
+        `pingme_calendar_notes_${currentUser.id}`,
+        JSON.stringify(nextNotes)
+      );
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }
+
+  async function handleAddCalendarNote(payload) {
+    const res = await fetch("/api/calendar/notes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || "Unable to save calendar note.");
+    }
+    const created = data?.note || {
+      id: `local-${Date.now()}`,
+      ...payload,
+      isCompleted: false,
+      createdAt: new Date().toISOString(),
+    };
+    setCalendarNotes((prev) => {
+      const next = [...prev, created];
+      saveNotesToStorage(next);
+      return next;
+    });
+  }
+
+  async function handleToggleCalendarNoteComplete(note) {
+    if (!note?.id) return;
+    const nextCompleted = !note.isCompleted;
+    setCalendarNotes((prev) => {
+      const next = prev.map((n) =>
+        n.id === note.id ? { ...n, isCompleted: nextCompleted } : n
+      );
+      saveNotesToStorage(next);
+      return next;
+    });
+    try {
+      await fetch("/api/calendar/notes", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: note.id, isCompleted: nextCompleted }),
+      });
+    } catch {
+      // Optimistic localStorage state saved.
+    }
+  }
+
+  async function handleToggleCalendarNoteImportant(note) {
+    if (!note?.id) return;
+    const nextImportant = !note.isImportant;
+    setCalendarNotes((prev) => {
+      const next = prev.map((n) =>
+        n.id === note.id ? { ...n, isImportant: nextImportant } : n
+      );
+      saveNotesToStorage(next);
+      return next;
+    });
+    try {
+      await fetch("/api/calendar/notes", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: note.id, isImportant: nextImportant }),
+      });
+    } catch {
+      // Optimistic localStorage state saved.
+    }
+  }
+
+  async function handleDeleteCalendarNote(note) {
+    if (!note?.id) return;
+    setCalendarNotes((prev) => {
+      const next = prev.filter((n) => n.id !== note.id);
+      saveNotesToStorage(next);
+      return next;
+    });
+    try {
+      await fetch("/api/calendar/notes", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: note.id }),
+      });
+    } catch {
+      // Optimistic localStorage state saved.
+    }
+  }
+
   function handleFileSelected(type, event) {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -3555,6 +3839,10 @@ export default function ChatWorkspace({
         toast={toastNotification}
         onOpen={(convId, toast) => {
           setToastNotification(null);
+          if (toast?.openCalendar) {
+            setIsCalendarOpen(true);
+            return;
+          }
           if (toast?.isBirthday && toast?.userId) {
             const bdayUser = usersById.get(toast.userId);
             if (bdayUser) {
@@ -3645,6 +3933,53 @@ export default function ChatWorkspace({
                   <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
                   <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
                 </svg>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsCalendarOpen(true)}
+                title={
+                  todayDateKey
+                    ? `Today: ${todayDateKey} — Open Calendar, Birthdays & Private Notes`
+                    : "Calendar, Birthdays & Private Notes"
+                }
+                aria-label="Open calendar and notes"
+                className={`relative h-8 rounded-full border px-2.5 flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  isCalendarOpen || todayEventCount > 0
+                    ? "border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400"
+                    : "border-neutral-200 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+                }`}
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="h-4 w-4 shrink-0"
+                  aria-hidden="true"
+                >
+                  <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                  <line x1="16" y1="2" x2="16" y2="6" />
+                  <line x1="8" y1="2" x2="8" y2="6" />
+                  <line x1="3" y1="10" x2="21" y2="10" />
+                </svg>
+                {todayDateKey && (
+                  <span className="text-[11px] font-semibold whitespace-nowrap">
+                    {Number(todayDateKey.slice(8, 10))}{" "}
+                    {new Date(
+                      Number(todayDateKey.slice(0, 4)),
+                      Number(todayDateKey.slice(5, 7)) - 1,
+                      Number(todayDateKey.slice(8, 10))
+                    ).toLocaleDateString("en-US", { month: "short" })}
+                  </span>
+                )}
+                {todayEventCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-blue-600 text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                    {todayEventCount > 9 ? "9+" : todayEventCount}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
@@ -3883,8 +4218,8 @@ export default function ChatWorkspace({
           className="flex-1 overflow-y-auto px-2 py-2 space-y-1"
         >
           {filterTab !== "calls" && birthdayUsersToday.length > 0 && (
-            <div className="mb-2 rounded-2xl border border-amber-200/80 dark:border-amber-700/50 bg-gradient-to-r from-amber-50 via-rose-50 to-amber-50 dark:from-[#261d14] dark:via-[#291822] dark:to-[#221d16] p-3 shadow-sm">
-              <div className="flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-300 mb-2">
+            <div className="mb-2 rounded-2xl border border-blue-200/90 dark:border-blue-700/60 bg-gradient-to-r from-blue-50 via-sky-50 to-blue-50 dark:from-[#132033] dark:via-[#15243b] dark:to-[#132033] p-3 shadow-sm">
+              <div className="flex items-center gap-2 text-xs font-semibold text-blue-700 dark:text-blue-300 mb-2">
                 <span>🎂</span>
                 <span>
                   {birthdayUsersToday.length === 1
@@ -3896,7 +4231,7 @@ export default function ChatWorkspace({
                 {birthdayUsersToday.map((bdayUser) => (
                   <div
                     key={bdayUser.id}
-                    className="flex items-center justify-between gap-2.5 rounded-xl bg-white/80 dark:bg-[#111b21]/80 px-2.5 py-2 border border-amber-100 dark:border-amber-900/40"
+                    className="flex items-center justify-between gap-2.5 rounded-xl bg-white/85 dark:bg-[#111b21]/85 px-2.5 py-2 border border-blue-100 dark:border-blue-900/40"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <AvatarBadge
@@ -3910,7 +4245,7 @@ export default function ChatWorkspace({
                         <p className="text-xs font-semibold text-neutral-900 dark:text-neutral-100 truncate">
                           {bdayUser.displayName}
                         </p>
-                        <p className="text-[11px] text-amber-700 dark:text-amber-300 truncate">
+                        <p className="text-[11px] text-blue-700 dark:text-blue-300 truncate">
                           Wish them a happy birthday!
                         </p>
                       </div>
@@ -3918,7 +4253,7 @@ export default function ChatWorkspace({
                     <button
                       type="button"
                       onClick={() => handleWishHappyBirthday(bdayUser)}
-                      className="shrink-0 rounded-full bg-amber-500 hover:bg-amber-600 text-white px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer"
+                      className="shrink-0 rounded-full bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer"
                     >
                       Wish 🎂
                     </button>
@@ -4331,7 +4666,7 @@ export default function ChatWorkspace({
                           {!isGroup && peer?.id && birthdayUserIdsToday.has(peer.id) && (
                             <span
                               title={`Today is ${title}'s birthday! Wish them a happy birthday`}
-                              className="shrink-0 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 text-[10px] font-semibold"
+                              className="shrink-0 rounded-full bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-semibold"
                             >
                               🎂 Birthday
                             </span>
@@ -4467,7 +4802,7 @@ export default function ChatWorkspace({
                                 {birthdayUserIdsToday.has(person.id) && (
                                   <span
                                     title="Wish them a happy birthday!"
-                                    className="shrink-0 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 text-[10px] font-semibold"
+                                    className="shrink-0 rounded-full bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 text-[10px] font-semibold"
                                   >
                                     🎂 Wish!
                                   </span>
@@ -4712,14 +5047,14 @@ export default function ChatWorkspace({
             {!activeInfo.isGroup &&
               activeInfo.peer?.id &&
               birthdayUserIdsToday.has(activeInfo.peer.id) && (
-                <div className="px-4 sm:px-6 py-2 bg-gradient-to-r from-amber-50 via-rose-50 to-amber-50 dark:from-[#261d14] dark:via-[#291822] dark:to-[#221d16] border-b border-amber-200/80 dark:border-amber-800/50 flex items-center justify-between gap-3">
-                  <p className="text-xs font-medium text-amber-900 dark:text-amber-200 truncate">
+                <div className="px-4 sm:px-6 py-2 bg-gradient-to-r from-blue-50 via-sky-50 to-blue-50 dark:from-[#132033] dark:via-[#15243b] dark:to-[#132033] border-b border-blue-200/80 dark:border-blue-800/50 flex items-center justify-between gap-3">
+                  <p className="text-xs font-medium text-blue-900 dark:text-blue-200 truncate">
                     🎂 Today is <span className="font-semibold">{activeInfo.title}</span>&apos;s birthday — wish them a happy birthday!
                   </p>
                   <button
                     type="button"
                     onClick={() => handleWishHappyBirthday(activeInfo.peer)}
-                    className="shrink-0 rounded-full bg-amber-500 hover:bg-amber-600 text-white px-3 py-1 text-xs font-semibold transition cursor-pointer"
+                    className="shrink-0 rounded-full bg-blue-600 hover:bg-blue-700 text-white px-3 py-1 text-xs font-semibold transition cursor-pointer"
                   >
                     Wish Happy Birthday 🎉
                   </button>
@@ -5091,6 +5426,21 @@ export default function ChatWorkspace({
         onToggleUnread={handleToggleUnreadChat}
         onToggleFavourite={handleToggleFavouriteChat}
         onSetMuteUntil={handleSetMuteChatUntil}
+      />
+
+      <CalendarNotesModal
+        key={`calendar-${isCalendarOpen ? todayDateKey : "closed"}`}
+        isOpen={isCalendarOpen}
+        todayDateKey={todayDateKey}
+        notes={calendarNotes}
+        allUsers={users}
+        currentUser={currentUser}
+        onClose={() => setIsCalendarOpen(false)}
+        onAddNote={handleAddCalendarNote}
+        onToggleNoteComplete={handleToggleCalendarNoteComplete}
+        onToggleNoteImportant={handleToggleCalendarNoteImportant}
+        onDeleteNote={handleDeleteCalendarNote}
+        onWishBirthday={handleWishHappyBirthday}
       />
 
       <CallOverlay

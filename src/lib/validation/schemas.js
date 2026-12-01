@@ -158,6 +158,46 @@ export const chatPreferenceSchema = z
     { message: "At least one preference field is required." }
   );
 
+export const calendarDateKeySchema = z
+  .string({ error: "Date is required." })
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be in YYYY-MM-DD format.");
+
+export const createCalendarNoteSchema = z.object({
+  noteDate: calendarDateKeySchema,
+  title: z
+    .string({ error: "Note title is required." })
+    .trim()
+    .min(1, "Please enter a title for your note.")
+    .max(120, "Title cannot exceed 120 characters."),
+  content: z.string().trim().max(1500, "Notes cannot exceed 1500 characters.").optional().default(""),
+  timeLabel: z.string().trim().max(40, "Time label is too long.").optional().default(""),
+  isImportant: z.boolean().optional().default(false),
+});
+
+export const updateCalendarNoteSchema = z
+  .object({
+    id: z.string().trim().min(1, "Note ID is required."),
+    title: z.string().trim().min(1).max(120).optional(),
+    content: z.string().trim().max(1500).optional(),
+    timeLabel: z.string().trim().max(40).optional(),
+    isCompleted: z.boolean().optional(),
+    isImportant: z.boolean().optional(),
+  })
+  .refine(
+    (val) =>
+      val.title !== undefined ||
+      val.content !== undefined ||
+      val.timeLabel !== undefined ||
+      val.isCompleted !== undefined ||
+      val.isImportant !== undefined,
+    { message: "At least one update field is required." }
+  );
+
+export const deleteCalendarNoteSchema = z.object({
+  id: z.string().trim().min(1, "Note ID is required."),
+});
+
 export function getFirstZodError(result, fallback = "Invalid input provided.") {
   return result?.error?.issues?.[0]?.message || fallback;
 }

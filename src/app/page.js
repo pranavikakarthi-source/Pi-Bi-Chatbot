@@ -72,7 +72,7 @@ async function AuthenticatedChatApp() {
   const [convPage, { callLogs }, cachedNewChats] = await Promise.all([
     listUserConversations(adminSupabase, user.id, usersById, {
       offset: 0,
-      limit: 10,
+      limit: 25,
     }),
     listUserCallLogs(adminSupabase, user.id),
     getCachedNewChats(user.id),
@@ -85,7 +85,7 @@ async function AuthenticatedChatApp() {
       ...cachedNewChats.filter((c) => c?.id && !seenConvIds.has(c.id)),
     ],
     user.id
-  ).slice(0, 10);
+  ).slice(0, 25);
   const chatTablesReady = convPage.chatTablesReady;
 
   let initialMessages = [];

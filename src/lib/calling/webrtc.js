@@ -109,9 +109,6 @@ export function buildDisplayMediaConstraints(displaySurface = "monitor") {
       displaySurface: safeSurface,
     },
     audio: false,
-    preferCurrentTab: safeSurface === "browser",
-    surfaceSwitching: "include",
-    monitorTypeSurfaces: "include",
   };
 }
 
@@ -126,23 +123,45 @@ export async function acquireScreenShareStream({
     throw new Error("Screen sharing is not supported on this device.");
   }
 
-  if (typeof window !== "undefined" && window.electronAPI?.setScreenShareSurface) {
-    try {
-      await window.electronAPI.setScreenShareSurface(displaySurface);
-    } catch {
-      // Ignore Electron IPC failures.
-    }
-  }
+  const isElectron =
+    typeof window !== "undefined" && Boolean(window.electronAPI?.isElectron);
 
-  if (
-    sourceId &&
-    typeof window !== "undefined" &&
-    window.electronAPI?.setSelectedDesktopSource
-  ) {
+  if (isElectron) {
+    if (window.electronAPI?.setScreenShareSurface) {
+      try {
+        await window.electronAPI.setScreenShareSurface(displaySurface);
+      } catch {
+        // Ignore Electron IPC failures.
+      }
+    }
+
+    if (sourceId && window.electronAPI?.setSelectedDesktopSource) {
+      try {
+        await window.electronAPI.setSelectedDesktopSource(sourceId);
+      } catch {
+        // Ignore Electron IPC failures.
+      }
+    }
+
     try {
-      await window.electronAPI.setSelectedDesktopSource(sourceId);
-    } catch {
-      // Ignore Electron IPC failures.
+      return await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+    } catch (electronDisplayErr) {
+      // Fallback for Electron desktop capture via chromeMediaSourceId when getDisplayMedia rejects.
+      if (sourceId && navigator.mediaDevices?.getUserMedia) {
+        return navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            mandatory: {
+              chromeMediaSource: "desktop",
+              chromeMediaSourceId: sourceId,
+            },
+          },
+        });
+      }
+      throw electronDisplayErr;
     }
   }
 
@@ -150,14 +169,17 @@ export async function acquireScreenShareStream({
   try {
     return await navigator.mediaDevices.getDisplayMedia(constraints);
   } catch (err) {
-    // Only fall back for unsupported constraint shape, never override user cancel.
-    if (err instanceof Error && (err.name === "TypeError" || err.name === "OverconstrainedError")) {
-      return navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: false,
-      });
+    // Preserve explicit user cancellation; otherwise retry with plain video constraint.
+    if (
+      err instanceof Error &&
+      (err.name === "NotAllowedError" || err.name === "AbortError")
+    ) {
+      throw err;
     }
-    throw err;
+    return navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: false,
+    });
   }
 }
 

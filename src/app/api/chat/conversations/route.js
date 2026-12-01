@@ -25,7 +25,7 @@ const ALLOWED_IMAGE_TYPES = new Set([
   "image/webp",
   "image/gif",
 ]);
-const CONVERSATIONS_PAGE_SIZE = 10;
+const CONVERSATIONS_PAGE_SIZE = 25;
 
 async function uploadGroupAvatar(adminSupabase, groupId, file) {
   if (!file || typeof file !== "object" || file.size <= 0) {

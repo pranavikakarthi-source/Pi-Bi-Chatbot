@@ -97,10 +97,10 @@ export async function listUserConversations(
   adminSupabase,
   userId,
   usersById,
-  { offset = 0, limit = 10 } = {}
+  { offset = 0, limit = 25 } = {}
 ) {
   const safeOffset = Math.max(0, Number(offset) || 0);
-  const safeLimit = Math.max(1, Math.min(25, Number(limit) || 10));
+  const safeLimit = Math.max(1, Math.min(50, Number(limit) || 25));
 
   const { data: myMemberships, error: memErr } = await adminSupabase
     .from("conversation_participants")
@@ -172,7 +172,7 @@ export async function listUserConversations(
       .select("*")
       .in("conversation_id", allFetchedIds)
       .order("created_at", { ascending: false })
-      .limit(Math.max(80, allFetchedIds.length * 6)),
+      .limit(Math.max(200, allFetchedIds.length * 10)),
     adminSupabase
       .from("messages")
       .select("conversation_id, deleted_for_user_ids, deleted_for_everyone_at")
