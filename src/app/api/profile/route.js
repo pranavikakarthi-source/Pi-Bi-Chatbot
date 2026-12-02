@@ -1,11 +1,10 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { createClient } from "@/lib/supabase/server";
+import { getCurrentUserAccessState } from "@/lib/auth/chat-guard";
 import { ensurePublicBucket } from "@/lib/supabase/storage";
 import {
   findExistingUserByPhone,
   findExistingUserByUsername,
-  getUserRecordById,
   resolveUserApprovalState,
   syncUserRecord,
 } from "@/lib/supabase/users";
@@ -22,19 +21,14 @@ const ALLOWED_IMAGE_TYPES = new Set([
 
 export async function GET() {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error,
-    } = await supabase.auth.getUser();
+    const state = await getCurrentUserAccessState();
 
-    if (error || !user) {
+    if (!state.authenticated || !state.user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const { user: dbUser } = await getUserRecordById(user.id);
+    const { user, dbUser } = state;
     const meta = user.user_metadata || {};
-    const accessState = resolveUserApprovalState(dbUser, meta);
 
     return NextResponse.json({
       ok: true,
@@ -46,8 +40,8 @@ export async function GET() {
         about: dbUser?.about ?? meta.about ?? "",
         dateOfBirth: dbUser?.date_of_birth ?? meta.date_of_birth ?? "",
         avatarUrl: dbUser?.avatar_url ?? meta.avatar_url ?? "",
-        profileCompleted: accessState.profileCompleted,
-        approvalStatus: accessState.approvalStatus,
+        profileCompleted: state.profileCompleted,
+        approvalStatus: state.approvalStatus,
       },
     });
   } catch (err) {
@@ -63,15 +57,13 @@ export async function GET() {
 
 export async function POST(request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
+    const state = await getCurrentUserAccessState();
 
-    if (authError || !user) {
+    if (!state.authenticated || !state.user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    const { user } = state;
 
     const formData = await request.formData();
     const parsed = profileSetupSchema.safeParse({
@@ -179,30 +171,24 @@ export async function POST(request) {
       signup_completed: true,
     };
 
-    const { data: updatedAuth, error: updateAuthError } =
-      await adminSupabase.auth.admin.updateUserById(user.id, {
+    const syncResult = await syncUserRecord(
+      {
+        ...user,
         user_metadata: updatedMetadata,
-      });
-
-    if (updateAuthError) {
-      return NextResponse.json(
-        { error: updateAuthError.message },
-        { status: 500 }
-      );
-    }
-
-    const syncResult = await syncUserRecord(updatedAuth.user, {
-      markOnline: true,
-      profile: {
-        username,
-        full_name: fullName,
-        phone,
-        about: about || null,
-        date_of_birth: dateOfBirth,
-        avatar_url: avatarUrl,
-        profile_completed: true,
       },
-    });
+      {
+        markOnline: true,
+        profile: {
+          username,
+          full_name: fullName,
+          phone,
+          about: about || null,
+          date_of_birth: dateOfBirth,
+          avatar_url: avatarUrl,
+          profile_completed: true,
+        },
+      }
+    );
 
     if (!syncResult.synced && !syncResult.schemaPending && syncResult.error) {
       return NextResponse.json(

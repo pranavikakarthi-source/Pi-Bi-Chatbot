@@ -1,15 +1,21 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { createClient } from "@/lib/supabase/server";
-import {
-  findExistingUserByEmail,
-  syncUserRecord,
-} from "@/lib/supabase/users";
 import {
   VERIFIED_COOKIE_NAME,
   verifySignedSessionToken,
 } from "@/lib/auth/otp";
+import {
+  createLocalAuthUser,
+  findExistingUserByEmail,
+} from "@/lib/supabase/users";
+import {
+  USER_SESSION_COOKIE,
+  USER_SESSION_EXPIRY_SECONDS,
+  createUserSessionToken,
+  getUserSessionCookieOptions,
+  hashUserPassword,
+} from "@/lib/auth/user-session";
 import { completeSignupSchema, getFirstZodError } from "@/lib/validation/schemas";
 
 export async function POST(request) {
@@ -22,91 +28,103 @@ export async function POST(request) {
 
     if (!parsed.success) {
       return NextResponse.json(
-        { error: getFirstZodError(parsed, "Invalid password details.") },
+        { error: getFirstZodError(parsed.error) },
         { status: 400 }
       );
     }
 
-    const { password } = parsed.data;
-
     const cookieStore = await cookies();
     const verifiedToken = cookieStore.get(VERIFIED_COOKIE_NAME)?.value;
-    const payload = verifySignedSessionToken(verifiedToken);
+    const verified = verifySignedSessionToken(verifiedToken);
 
-    if (!payload?.verified || !payload?.email) {
+    if (!verified || !verified.verified || !verified.email) {
       return NextResponse.json(
-        { error: "Verification expired. Please verify your email OTP again." },
+        {
+          error:
+            "Your email verification session expired. Please verify your Gmail OTP again.",
+        },
         { status: 401 }
       );
     }
 
-    const adminSupabase = createAdminClient();
-    const { exists: alreadyRegistered } = await findExistingUserByEmail(
-      adminSupabase,
-      payload.email
-    );
-    if (alreadyRegistered) {
+    if (verified.expiresAt && Date.now() > Number(verified.expiresAt)) {
       return NextResponse.json(
+        {
+          error:
+            "Your email verification session expired. Please verify your Gmail OTP again.",
+        },
+        { status: 401 }
+      );
+    }
+
+    const normalizedEmail = String(verified.email).trim().toLowerCase();
+    const adminSupabase = createAdminClient();
+    const existing = await findExistingUserByEmail(adminSupabase, normalizedEmail);
+
+    if (existing.exists) {
+      const response = NextResponse.json(
         {
           error:
             "This Gmail account is already registered. Please login instead.",
         },
         { status: 409 }
       );
+      response.cookies.delete(VERIFIED_COOKIE_NAME);
+      return response;
     }
 
-    const { data: createdData, error: createError } =
-      await adminSupabase.auth.admin.createUser({
-        email: payload.email,
-        password,
-        email_confirm: true,
-        user_metadata: { signup_completed: true },
-      });
+    const passwordHash = hashUserPassword(parsed.data.password);
+    const { user: createdUser, error: createError } = await createLocalAuthUser(
+      adminSupabase,
+      {
+        email: normalizedEmail,
+        passwordHash,
+      }
+    );
 
-    if (createError) {
+    if (createError || !createdUser?.id) {
+      const isSchemaError =
+        String(createError || "").toLowerCase().includes("password_hash") ||
+        String(createError || "").toLowerCase().includes("column");
       return NextResponse.json(
-        { error: createError.message },
-        { status: 400 }
-      );
-    }
-
-    const serverSupabase = await createClient();
-    const { error: signInError } = await serverSupabase.auth.signInWithPassword({
-      email: payload.email,
-      password,
-    });
-
-    if (signInError) {
-      return NextResponse.json(
-        { error: signInError.message },
+        {
+          error: isSchemaError
+            ? "Database migration 014_switch_to_nextjs_user_auth.sql is required before signing up. Please run it in Supabase SQL Editor."
+            : createError || "Failed to create account.",
+        },
         { status: 500 }
       );
     }
 
-    const syncResult = await syncUserRecord(createdData.user, {
-      markLogin: true,
-      markOnline: true,
+    const sessionToken = createUserSessionToken({
+      id: createdUser.id,
+      email: createdUser.email,
     });
 
     const response = NextResponse.json({
       ok: true,
+      token: sessionToken,
+      tokenType: "Bearer",
+      expiresIn: USER_SESSION_EXPIRY_SECONDS,
+      redirectTo: "/profile-setup",
       user: {
-        id: createdData.user?.id,
-        email: createdData.user?.email,
+        id: createdUser.id,
+        email: createdUser.email,
       },
-      dbSynced: syncResult.synced,
-      missingTable: syncResult.missingTable,
     });
-    response.cookies.delete(VERIFIED_COOKIE_NAME);
 
+    response.cookies.set(
+      USER_SESSION_COOKIE,
+      sessionToken,
+      getUserSessionCookieOptions(request)
+    );
+    response.cookies.delete(VERIFIED_COOKIE_NAME);
     return response;
   } catch (err) {
     return NextResponse.json(
       {
         error:
-          err instanceof Error
-            ? err.message
-            : "Unable to complete sign up right now.",
+          err instanceof Error ? err.message : "Failed to complete sign-up.",
       },
       { status: 500 }
     );

@@ -11,16 +11,13 @@ export function isChatSchemaPendingError(error) {
   return Boolean(error?.code && PENDING_SCHEMA_CODES.has(error.code));
 }
 
-function mapAuthUserToProfile(authUser, dbRow) {
-  const meta = authUser?.user_metadata || {};
-  const email = (dbRow?.email || authUser?.email || "").toLowerCase();
-  const fullName = dbRow?.full_name || meta.full_name || "";
-  const username = dbRow?.username || meta.username || "";
+function mapDbUserToProfile(dbRow) {
+  const email = (dbRow?.email || "").toLowerCase();
+  const fullName = dbRow?.full_name || "";
+  const username = dbRow?.username || "";
   const displayName =
     fullName || username || (email ? email.split("@")[0] : "User");
-  const profileCompleted = Boolean(
-    dbRow?.profile_completed ?? meta.profile_completed
-  );
+  const profileCompleted = Boolean(dbRow?.profile_completed);
   const hasApprovalColumn = Boolean(
     dbRow && Object.prototype.hasOwnProperty.call(dbRow, "approval_status")
   );
@@ -31,20 +28,20 @@ function mapAuthUserToProfile(authUser, dbRow) {
       : "pending";
 
   return {
-    id: authUser.id,
+    id: dbRow.id,
     email,
     username,
     fullName,
     displayName,
-    about: dbRow?.about || meta.about || "Hey there! I am using PingMe.",
-    phone: dbRow?.phone || meta.phone || "",
-    dateOfBirth: dbRow?.date_of_birth || meta.date_of_birth || "",
-    avatarUrl: dbRow?.avatar_url || meta.avatar_url || "",
+    about: dbRow?.about || "Hey there! I am using PingMe.",
+    phone: dbRow?.phone || "",
+    dateOfBirth: dbRow?.date_of_birth || "",
+    avatarUrl: dbRow?.avatar_url || "",
     isOnline: Boolean(dbRow?.is_online),
-    isVerified: Boolean(dbRow?.is_verified ?? authUser?.email_confirmed_at),
-    createdAt: dbRow?.created_at || authUser?.created_at || null,
-    lastLoginAt: dbRow?.last_login_at || authUser?.last_sign_in_at || null,
-    lastSeenAt: dbRow?.last_seen_at || authUser?.last_sign_in_at || null,
+    isVerified: Boolean(dbRow?.is_verified),
+    createdAt: dbRow?.created_at || null,
+    lastLoginAt: dbRow?.last_login_at || null,
+    lastSeenAt: dbRow?.last_seen_at || null,
     profileCompleted,
     approvalStatus,
     approvedAt: dbRow?.approved_at || null,
@@ -53,35 +50,24 @@ function mapAuthUserToProfile(authUser, dbRow) {
 }
 
 /**
- * Fetches registered users (merged from auth.users and public.users).
+ * Fetches registered users directly from `public.users`.
  * By default returns only approved users for chat contact lists.
  */
 export async function listAllChatUsers(
   adminSupabase,
   { approvedOnly = true } = {}
 ) {
-  const { data: authList, error: authErr } =
-    await adminSupabase.auth.admin.listUsers({
-      page: 1,
-      perPage: 1000,
-    });
-
-  if (authErr) {
-    throw new Error(authErr.message || "Failed to load users.");
-  }
-
   const { data: dbRows, error: dbErr } = await adminSupabase
     .from("users")
     .select("*");
 
-  const dbMap = new Map();
-  if (!dbErr && Array.isArray(dbRows)) {
-    dbRows.forEach((row) => dbMap.set(row.id, row));
+  if (dbErr) {
+    throw new Error(dbErr.message || "Failed to load users.");
   }
 
-  const profiles = (authList?.users || [])
+  const profiles = (dbRows || [])
     .filter((u) => Boolean(u.email))
-    .map((authUser) => mapAuthUserToProfile(authUser, dbMap.get(authUser.id)))
+    .map((dbRow) => mapDbUserToProfile(dbRow))
     .filter((u) =>
       !approvedOnly ? true : u.profileCompleted && u.approvalStatus === "approved"
     );

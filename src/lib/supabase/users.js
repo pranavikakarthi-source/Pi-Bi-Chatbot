@@ -213,8 +213,102 @@ export async function updateUserApprovalStatus(
   return data;
 }
 
+async function hasPublicUserRow(adminSupabase, userId) {
+  if (!userId) return false;
+  const { data, error } = await adminSupabase
+    .from("users")
+    .select("id")
+    .eq("id", userId)
+    .maybeSingle();
+  // If table query failed unexpectedly, avoid false deletion by assuming row exists.
+  if (error) return true;
+  return Boolean(data?.id);
+}
+
 /**
- * Checks both `public.users` and `auth.users` to verify whether an email is already registered.
+ * Fetches a user record from `public.users` by email (case-insensitive).
+ */
+export async function getUserByEmail(adminSupabase, email) {
+  const normalizedEmail = String(email || "").trim().toLowerCase();
+  if (!normalizedEmail) return { user: null, error: null };
+
+  const { data, error } = await adminSupabase
+    .from("users")
+    .select("*")
+    .ilike("email", normalizedEmail)
+    .limit(1)
+    .maybeSingle();
+
+  if (error) {
+    return { user: null, error: error.message };
+  }
+
+  return { user: data ?? null, error: null };
+}
+
+/**
+ * Creates a brand-new user directly in `public.users` (Next.js session auth, no `auth.users`).
+ */
+export async function createLocalAuthUser(
+  adminSupabase,
+  { id, email, passwordHash }
+) {
+  const normalizedEmail = String(email || "").trim().toLowerCase();
+  if (!normalizedEmail || !passwordHash) {
+    return { user: null, error: "Email and password hash are required." };
+  }
+
+  const now = new Date().toISOString();
+  const payload = {
+    id: id || globalThis.crypto.randomUUID(),
+    email: normalizedEmail,
+    password_hash: passwordHash,
+    is_verified: true,
+    is_online: true,
+    profile_completed: false,
+    approval_status: "pending",
+    last_login_at: now,
+    last_seen_at: now,
+  };
+
+  const { data, error } = await adminSupabase
+    .from("users")
+    .insert(payload)
+    .select("*")
+    .single();
+
+  if (error) {
+    return { user: null, error: error.message };
+  }
+
+  return { user: data, error: null };
+}
+
+/**
+ * Updates login timestamps & online presence in `public.users`.
+ */
+export async function markUserLoggedIn(adminSupabase, userId) {
+  if (!userId) return { user: null, error: "User ID is required." };
+  const now = new Date().toISOString();
+  const { data, error } = await adminSupabase
+    .from("users")
+    .update({
+      is_online: true,
+      last_login_at: now,
+      last_seen_at: now,
+    })
+    .eq("id", userId)
+    .select("*")
+    .maybeSingle();
+
+  if (error) {
+    return { user: null, error: error.message };
+  }
+  return { user: data ?? null, error: null };
+}
+
+/**
+ * Checks `public.users` to verify whether an email is already registered.
  */
 export async function findExistingUserByEmail(adminSupabase, email) {
   const normalizedEmail = String(email || "").trim().toLowerCase();
@@ -231,26 +325,11 @@ export async function findExistingUserByEmail(adminSupabase, email) {
     return { exists: true, userId: pubRow.id };
   }
 
-  const { data: authList, error: authErr } =
-    await adminSupabase.auth.admin.listUsers({
-      page: 1,
-      perPage: 1000,
-    });
-
-  if (!authErr && Array.isArray(authList?.users)) {
-    const matched = authList.users.find(
-      (u) => u.email?.trim().toLowerCase() === normalizedEmail
-    );
-    if (matched) {
-      return { exists: true, userId: matched.id };
-    }
-  }
-
   return { exists: false, userId: null };
 }
 
 /**
- * Checks both `public.users` and `auth.users` metadata to verify whether a phone number is already registered.
+ * Checks `public.users` to verify whether a phone number is already registered.
  */
 export async function findExistingUserByPhone(
   adminSupabase,
@@ -264,39 +343,22 @@ export async function findExistingUserByPhone(
     .from("users")
     .select("id, phone")
     .eq("phone", normalizedPhone)
-    .limit(5);
+    .limit(1);
 
   if (excludeUserId) {
     pubQuery = pubQuery.neq("id", excludeUserId);
   }
 
   const { data: pubRows, error: pubErr } = await pubQuery;
-  if (!pubErr && Array.isArray(pubRows) && pubRows.length > 0) {
+  if (!pubErr && Array.isArray(pubRows) && pubRows[0]?.id) {
     return { exists: true, userId: pubRows[0].id };
-  }
-
-  const { data: authList, error: authErr } =
-    await adminSupabase.auth.admin.listUsers({
-      page: 1,
-      perPage: 1000,
-    });
-
-  if (!authErr && Array.isArray(authList?.users)) {
-    const matched = authList.users.find(
-      (u) =>
-        u.id !== excludeUserId &&
-        String(u.user_metadata?.phone || "").trim() === normalizedPhone
-    );
-    if (matched) {
-      return { exists: true, userId: matched.id };
-    }
   }
 
   return { exists: false, userId: null };
 }
 
 /**
- * Checks `public.users` and `auth.users` metadata to verify whether a username is already taken.
+ * Checks `public.users` to verify whether a username is already taken.
  */
 export async function findExistingUserByUsername(
   adminSupabase,
@@ -310,14 +372,14 @@ export async function findExistingUserByUsername(
     .from("users")
     .select("id, username")
     .ilike("username", normalizedUsername)
-    .limit(5);
+    .limit(1);
 
   if (excludeUserId) {
     pubQuery = pubQuery.neq("id", excludeUserId);
   }
 
   const { data: pubRows, error: pubErr } = await pubQuery;
-  if (!pubErr && Array.isArray(pubRows) && pubRows.length > 0) {
+  if (!pubErr && Array.isArray(pubRows) && pubRows[0]?.id) {
     return { exists: true, userId: pubRows[0].id };
   }
 

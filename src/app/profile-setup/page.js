@@ -1,11 +1,7 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
-import { createClient } from "@/lib/supabase/server";
-import {
-  getUserRecordById,
-  resolveUserApprovalState,
-} from "@/lib/supabase/users";
+import { getCurrentUserAccessState } from "@/lib/auth/chat-guard";
 import ProfileSetupForm from "@/components/profile/ProfileSetupForm";
 
 export const metadata = {
@@ -15,18 +11,14 @@ export const metadata = {
 
 async function ProfileSetupContent() {
   await connection();
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const state = await getCurrentUserAccessState();
 
-  if (!user) {
+  if (!state.authenticated || !state.user) {
     redirect("/login");
   }
 
-  const { user: dbUser } = await getUserRecordById(user.id);
+  const { user, dbUser } = state;
   const meta = user.user_metadata || {};
-  const accessState = resolveUserApprovalState(dbUser, meta);
 
   const initialProfile = {
     username: dbUser?.username ?? meta.username ?? "",
@@ -35,8 +27,8 @@ async function ProfileSetupContent() {
     about: dbUser?.about ?? meta.about ?? "",
     dateOfBirth: dbUser?.date_of_birth ?? meta.date_of_birth ?? "",
     avatarUrl: dbUser?.avatar_url ?? meta.avatar_url ?? "",
-    profileCompleted: accessState.profileCompleted,
-    approvalStatus: accessState.approvalStatus,
+    profileCompleted: state.profileCompleted,
+    approvalStatus: state.approvalStatus,
   };
 
   return <ProfileSetupForm initialProfile={initialProfile} />;

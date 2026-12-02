@@ -11,44 +11,30 @@ import {
   listUserConversations,
 } from "@/lib/supabase/chat";
 import { hasAdminAccessForChatUser } from "@/lib/auth/admin";
+import { getCurrentUserAccessState } from "@/lib/auth/chat-guard";
 import { dedupeDirectConversations } from "@/lib/chat/realtime";
-import { createClient } from "@/lib/supabase/server";
-import {
-  getUserRecordById,
-  resolveUserApprovalState,
-  syncUserRecord,
-} from "@/lib/supabase/users";
 import { getCachedNewChats } from "@/lib/cache/redis";
 import { WorkspaceShellSkeleton } from "@/components/chat/ChatSkeletons";
 import ChatWorkspace from "@/components/chat/ChatWorkspace";
 
 async function AuthenticatedChatApp() {
   await connection();
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const state = await getCurrentUserAccessState();
 
-  if (!user) {
+  if (!state.authenticated || !state.user) {
     redirect("/login");
   }
 
-  let { user: dbUser, schemaPending } = await getUserRecordById(user.id);
-  if (!dbUser && !schemaPending) {
-    const syncResult = await syncUserRecord(user, { markOnline: true });
-    dbUser = syncResult.user ?? null;
-  }
-
-  const meta = user.user_metadata || {};
-  const accessState = resolveUserApprovalState(dbUser, meta);
-
-  if (!accessState.profileCompleted) {
+  if (!state.profileCompleted) {
     redirect("/profile-setup");
   }
 
-  if (!accessState.isApproved) {
+  if (!state.isApproved) {
     redirect("/pending-approval");
   }
+
+  const { user, dbUser } = state;
+  const meta = user.user_metadata || {};
 
   const adminSupabase = createAdminClient();
   const allUsers = await listAllChatUsers(adminSupabase);

@@ -1,10 +1,7 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { createAdminClient } from "@/lib/supabase/admin";
-import {
-  getAuthCookieOptions,
-  signSessionPayload,
-  verifySignedSessionToken,
-} from "@/lib/auth/otp";
+import { getAuthCookieOptions } from "@/lib/auth/otp";
+import { extractBearerToken, signJwt, verifyJwt } from "@/lib/auth/jwt";
 import {
   getEnvAdminCredentials,
   seedAdminFromEnv,
@@ -12,7 +9,8 @@ import {
 } from "@/lib/auth/admin-core";
 
 export const ADMIN_SESSION_COOKIE = "pingme_admin_session";
-export const ADMIN_SESSION_EXPIRY_MS = 12 * 60 * 60 * 1000; // 12 hours
+export const ADMIN_SESSION_EXPIRY_SECONDS = 12 * 60 * 60; // 12 hours
+export const ADMIN_SESSION_EXPIRY_MS = ADMIN_SESSION_EXPIRY_SECONDS * 1000;
 
 export {
   getEnvAdminCredentials,
@@ -26,19 +24,21 @@ export async function ensureDefaultAdminSeeded(options = {}) {
 }
 
 export function createAdminSessionToken(adminRow) {
-  return signSessionPayload({
-    adminId: adminRow.id,
-    email: adminRow.email,
-    role: adminRow.role || "admin",
-    expiresAt: Date.now() + ADMIN_SESSION_EXPIRY_MS,
-  });
+  const email = String(adminRow.email || "").trim().toLowerCase();
+  const role = adminRow.role || "admin";
+  return signJwt(
+    {
+      sub: String(adminRow.id),
+      adminId: String(adminRow.id),
+      email,
+      role,
+    },
+    { expiresInSeconds: ADMIN_SESSION_EXPIRY_SECONDS }
+  );
 }
 
 export function getAdminCookieOptions(request) {
-  return getAuthCookieOptions(
-    Math.floor(ADMIN_SESSION_EXPIRY_MS / 1000),
-    request
-  );
+  return getAuthCookieOptions(ADMIN_SESSION_EXPIRY_SECONDS, request);
 }
 
 /**
@@ -95,14 +95,23 @@ export async function authenticateAdminCredentials(email, password) {
 }
 
 /**
- * Checks the Next.js HTTP-only signed `pingme_admin_session` cookie against `public.admin_users`.
+ * Checks the Next.js HTTP-only JWT cookie (or Bearer JWT) against `public.admin_users`.
  */
 export async function requireAdminUser() {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(ADMIN_SESSION_COOKIE)?.value;
-  const payload = verifySignedSessionToken(token);
+  let bearer = null;
+  try {
+    const headerStore = await headers();
+    bearer = extractBearerToken(headerStore?.get?.("authorization"));
+  } catch {
+    bearer = null;
+  }
 
-  if (!payload?.adminId || !payload?.email || payload.role !== "admin") {
+  const cookieStore = await cookies();
+  const token = bearer || cookieStore.get(ADMIN_SESSION_COOKIE)?.value;
+  const payload = verifyJwt(token, { expectedRole: "admin" });
+  const adminId = payload?.adminId || payload?.sub;
+
+  if (!adminId || !payload?.email || payload.role !== "admin") {
     return { authorized: false, status: 401, admin: null };
   }
 
@@ -110,7 +119,7 @@ export async function requireAdminUser() {
   const { data: adminRow, error } = await adminSupabase
     .from("admin_users")
     .select("id, email, full_name, role, is_active")
-    .eq("id", payload.adminId)
+    .eq("id", adminId)
     .eq("email", payload.email)
     .maybeSingle();
 

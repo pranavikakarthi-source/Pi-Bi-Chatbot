@@ -1332,27 +1332,10 @@ export default function ChatWorkspace({
     notifyIncomingMessageRef.current = notifyIncomingMessage;
   }, [notifyIncomingMessage]);
 
-  // Supabase Realtime: presence, call broadcasts, per-user chat broadcasts, and RLS postgres changes.
+  // Supabase Realtime: presence, call broadcasts, per-user chat broadcasts, and database changes.
   useEffect(() => {
     const supabase = createClient();
     supabaseClientRef.current = supabase;
-
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        if (data?.session?.access_token) {
-          supabase.realtime.setAuth(data.session.access_token);
-        }
-      })
-      .catch(() => { });
-
-    const {
-      data: { subscription: authSub },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session?.access_token) {
-        supabase.realtime.setAuth(session.access_token);
-      }
-    });
 
     const presenceChannel = supabase.channel("global-presence", {
       config: {
@@ -1828,7 +1811,6 @@ export default function ChatWorkspace({
       }
       expireTimers.forEach((timerId) => window.clearTimeout(timerId));
       expireTimers.clear();
-      authSub?.unsubscribe();
       supabase.removeChannel(presenceChannel);
       supabase.removeChannel(userEventsChannel);
       supabase.removeChannel(dbChannel);

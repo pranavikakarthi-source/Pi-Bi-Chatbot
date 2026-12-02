@@ -1,51 +1,66 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
 import {
   getUserRecordById,
   resolveUserApprovalState,
-  syncUserRecord,
 } from "@/lib/supabase/users";
+import { getSessionUserFromCookies } from "@/lib/auth/user-session";
+
+function buildUnauthenticatedState() {
+  return {
+    authenticated: false,
+    user: null,
+    dbUser: null,
+    profileCompleted: false,
+    approvalStatus: "pending",
+    isApproved: false,
+    rejectionReason: null,
+  };
+}
 
 /**
- * Verifies Supabase session + completed profile + Admin approval for `/api/chat/*` and SSR pages.
+ * Loads the authenticated Next.js session user alongside their `public.users` record
+ * and resolved approval status.
  */
-export async function getCurrentUserAccessState({ syncIfMissing = false } = {}) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
-    return {
-      authenticated: false,
-      user: null,
-      dbUser: null,
-      profileCompleted: false,
-      approvalStatus: "pending",
-      isApproved: false,
-      rejectionReason: "",
-    };
+export async function getCurrentUserAccessState() {
+  const session = await getSessionUserFromCookies();
+  if (!session?.userId) {
+    return buildUnauthenticatedState();
   }
 
-  let { user: dbUser, schemaPending } = await getUserRecordById(user.id);
-  if (!dbUser && !schemaPending && syncIfMissing) {
-    const syncResult = await syncUserRecord(user, { markOnline: false });
-    dbUser = syncResult.user ?? null;
+  const { user: dbUser } = await getUserRecordById(session.userId);
+  if (!dbUser) {
+    return buildUnauthenticatedState();
   }
 
-  const state = resolveUserApprovalState(dbUser, user.user_metadata || {});
+  const meta = {
+    username: dbUser.username,
+    full_name: dbUser.full_name,
+    phone: dbUser.phone,
+    about: dbUser.about,
+    date_of_birth: dbUser.date_of_birth,
+    avatar_url: dbUser.avatar_url,
+    profile_completed: Boolean(dbUser.profile_completed),
+    signup_completed: true,
+  };
+
+  const user = {
+    id: dbUser.id,
+    email: dbUser.email,
+    user_metadata: meta,
+  };
+
+  const accessState = resolveUserApprovalState(dbUser, meta);
 
   return {
     authenticated: true,
     user,
     dbUser,
-    ...state,
+    ...accessState,
   };
 }
 
 /**
- * Reusable route handler guard enforcing login, profile setup, and admin approval (`401` / `403`).
+ * Ensures the request belongs to an authenticated, profile-completed, and admin-approved user.
  */
 export async function requireApprovedChatUser() {
   const state = await getCurrentUserAccessState();
@@ -53,7 +68,10 @@ export async function requireApprovedChatUser() {
   if (!state.authenticated || !state.user) {
     return {
       ok: false,
-      response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+      response: NextResponse.json(
+        { error: "Authentication required." },
+        { status: 401 }
+      ),
     };
   }
 
@@ -61,10 +79,7 @@ export async function requireApprovedChatUser() {
     return {
       ok: false,
       response: NextResponse.json(
-        {
-          error: "Complete your profile setup first.",
-          code: "PROFILE_INCOMPLETE",
-        },
+        { error: "Please complete your profile first." },
         { status: 403 }
       ),
     };
@@ -77,9 +92,8 @@ export async function requireApprovedChatUser() {
         {
           error:
             state.approvalStatus === "rejected"
-              ? "Your account access was not approved by an administrator."
-              : "Your account is awaiting administrator approval.",
-          code: "APPROVAL_REQUIRED",
+              ? "Your account request was declined by an administrator."
+              : "Your account is pending admin approval.",
           approvalStatus: state.approvalStatus,
         },
         { status: 403 }
@@ -91,6 +105,6 @@ export async function requireApprovedChatUser() {
     ok: true,
     user: state.user,
     dbUser: state.dbUser,
-    approvalStatus: state.approvalStatus,
+    accessState: state,
   };
 }
