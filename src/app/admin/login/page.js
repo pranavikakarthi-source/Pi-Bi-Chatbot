@@ -1,10 +1,5 @@
-import AdminLoginForm from "@/components/admin/AdminLoginForm";
-
-export const metadata = {
-  title: "Admin Login — PingMe",
-  description: "Sign in to the PingMe Administrator Console.",
-};
+import { redirect } from "next/navigation";
 
 export default function AdminLoginPage() {
-  return <AdminLoginForm />;
+  redirect("/login");
 }

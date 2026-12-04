@@ -4079,26 +4079,28 @@ export default function ChatWorkspace({
                       <span>Wallpaper</span>
                     </button>
 
-                    <Link
-                      href={currentUser.isAdmin ? "/admin" : "/admin/login"}
-                      onClick={() => setIsMoreMenuOpen(false)}
-                      className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-[13.5px] font-medium text-[#5b46e5] dark:text-[#818cf8] hover:bg-neutral-100 dark:hover:bg-white/10 transition border-t border-neutral-100 dark:border-neutral-700/60 mt-1"
-                    >
-                      <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.9"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        className="h-4 w-4 shrink-0"
+                    {currentUser.isAdmin && (
+                      <Link
+                        href="/admin"
+                        onClick={() => setIsMoreMenuOpen(false)}
+                        className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-[13.5px] font-medium text-[#5b46e5] dark:text-[#818cf8] hover:bg-neutral-100 dark:hover:bg-white/10 transition border-t border-neutral-100 dark:border-neutral-700/60 mt-1"
                       >
-                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
-                        <path d="m9 12 2 2 4-4" />
-                      </svg>
-                      <span>Admin Panel</span>
-                    </Link>
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.9"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="h-4 w-4 shrink-0"
+                        >
+                          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
+                          <path d="m9 12 2 2 4-4" />
+                        </svg>
+                        <span>Admin Panel</span>
+                      </Link>
+                    )}
                   </div>
                 )}
               </div>

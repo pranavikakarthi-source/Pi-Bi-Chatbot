@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getSupabaseConfig } from "@/lib/supabase/config";
+import {
+  ADMIN_SESSION_COOKIE,
+  ADMIN_SESSION_EXPIRY_SECONDS,
+  authenticateAdminCredentials,
+  createAdminSessionToken,
+  getAdminCookieOptions,
+} from "@/lib/auth/admin";
 import {
   getUserByEmail,
   markUserLoggedIn,
@@ -11,52 +17,9 @@ import {
   USER_SESSION_EXPIRY_SECONDS,
   createUserSessionToken,
   getUserSessionCookieOptions,
-  hashUserPassword,
   verifyUserPassword,
 } from "@/lib/auth/user-session";
 import { getFirstZodError, loginSchema } from "@/lib/validation/schemas";
-
-/**
- * Verifies a pre-migration account's password once via Supabase Auth password grant
- * and immediately stores its scrypt hash into `public.users.password_hash`.
- */
-async function verifyLegacyPasswordAndMigrate(
-  adminSupabase,
-  userId,
-  email,
-  password
-) {
-  try {
-    const { url, anonKey } = getSupabaseConfig();
-    const res = await fetch(`${url}/auth/v1/token?grant_type=password`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        apikey: anonKey,
-      },
-      body: JSON.stringify({ email, password }),
-      cache: "no-store",
-    });
-
-    if (!res.ok) {
-      return false;
-    }
-
-    const migratedHash = hashUserPassword(password);
-    try {
-      await adminSupabase
-        .from("users")
-        .update({ password_hash: migratedHash })
-        .eq("id", userId);
-    } catch {
-      // Ignore if migration 014 hasn't added `password_hash` yet.
-    }
-
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 export async function POST(request) {
   try {
@@ -75,39 +38,66 @@ export async function POST(request) {
 
     const { email, password } = parsed.data;
     const adminSupabase = createAdminClient();
-    const { user, error } = await getUserByEmail(adminSupabase, email);
 
+    // 1. Check `public.admin_users` first
+    const adminCheck = await authenticateAdminCredentials(email, password);
+    if (adminCheck.matchedAdmin) {
+      if (!adminCheck.valid || !adminCheck.admin) {
+        return NextResponse.json(
+          { error: "Invalid email or password." },
+          { status: 401 }
+        );
+      }
+
+      const adminToken = createAdminSessionToken(adminCheck.admin);
+      const response = NextResponse.json({
+        ok: true,
+        role: "admin",
+        token: adminToken,
+        tokenType: "Bearer",
+        expiresIn: ADMIN_SESSION_EXPIRY_SECONDS,
+        redirectTo: "/admin",
+        admin: adminCheck.admin,
+      });
+
+      response.cookies.set(
+        ADMIN_SESSION_COOKIE,
+        adminToken,
+        getAdminCookieOptions(request)
+      );
+
+      // If this admin also has an approved chat account in `public.users`, issue their chat cookie too.
+      const { user: dualChatUser } = await getUserByEmail(adminSupabase, email);
+      if (dualChatUser) {
+        const chatState = resolveUserApprovalState(dualChatUser);
+        if (chatState.profileCompleted && chatState.isApproved) {
+          await markUserLoggedIn(adminSupabase, dualChatUser.id);
+          const userToken = createUserSessionToken({
+            id: dualChatUser.id,
+            email: dualChatUser.email,
+          });
+          response.cookies.set(
+            USER_SESSION_COOKIE,
+            userToken,
+            getUserSessionCookieOptions(request)
+          );
+        }
+      }
+
+      return response;
+    }
+
+    // 2. Otherwise check `public.users` directly
+    const { user, error } = await getUserByEmail(adminSupabase, email);
     if (error) {
       return NextResponse.json({ error }, { status: 500 });
     }
 
-    if (!user) {
+    if (!user || !verifyUserPassword(password, user.password_hash)) {
       return NextResponse.json(
         { error: "Invalid email or password." },
         { status: 401 }
       );
-    }
-
-    if (user.password_hash) {
-      if (!verifyUserPassword(password, user.password_hash)) {
-        return NextResponse.json(
-          { error: "Invalid email or password." },
-          { status: 401 }
-        );
-      }
-    } else {
-      const legacyValid = await verifyLegacyPasswordAndMigrate(
-        adminSupabase,
-        user.id,
-        email,
-        password
-      );
-      if (!legacyValid) {
-        return NextResponse.json(
-          { error: "Invalid email or password." },
-          { status: 401 }
-        );
-      }
     }
 
     const { user: updatedUser } = await markUserLoggedIn(adminSupabase, user.id);
@@ -126,6 +116,7 @@ export async function POST(request) {
 
     const response = NextResponse.json({
       ok: true,
+      role: "user",
       token: sessionToken,
       tokenType: "Bearer",
       expiresIn: USER_SESSION_EXPIRY_SECONDS,

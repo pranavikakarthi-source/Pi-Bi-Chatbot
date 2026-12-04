@@ -192,7 +192,7 @@ export default function AdminUsersTable({
 
   async function handleSignOut() {
     await fetch("/api/admin/auth/logout", { method: "POST" }).catch(() => {});
-    router.push("/admin/login");
+    router.push("/login");
     router.refresh();
   }
 

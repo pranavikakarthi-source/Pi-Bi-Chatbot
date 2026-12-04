@@ -16,7 +16,7 @@ async function AdminPanelContent() {
   const authCheck = await requireAdminUser();
 
   if (!authCheck.authorized) {
-    redirect("/admin/login");
+    redirect("/login");
   }
 
   const adminSupabase = createAdminClient();

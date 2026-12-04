@@ -41,8 +41,28 @@ export function getAdminCookieOptions(request) {
   return getAuthCookieOptions(ADMIN_SESSION_EXPIRY_SECONDS, request);
 }
 
+export function getAdminSessionFromRequest(request) {
+  const bearer = extractBearerToken(request?.headers?.get?.("authorization"));
+  const cookieToken = request?.cookies?.get?.(ADMIN_SESSION_COOKIE)?.value;
+  return parseAdminTokenClaims(bearer || cookieToken);
+}
+
+function parseAdminTokenClaims(token) {
+  const payload = verifyJwt(token, { expectedRole: "admin" });
+  const adminId = payload?.adminId || payload?.sub;
+  if (!adminId || !payload?.email || payload.role !== "admin") {
+    return null;
+  }
+  return {
+    adminId: String(adminId),
+    email: String(payload.email).trim().toLowerCase(),
+    role: payload.role,
+  };
+}
+
 /**
  * Authenticates an admin directly against `public.admin_users` (scrypt password verification).
+ * Returns `matchedAdmin: true` whenever an active admin row exists for that email.
  */
 export async function authenticateAdminCredentials(email, password) {
   const normalizedEmail = String(email || "").trim().toLowerCase();
@@ -56,7 +76,8 @@ export async function authenticateAdminCredentials(email, password) {
   const { data: adminRow, error } = await adminSupabase
     .from("admin_users")
     .select("id, email, password_hash, full_name, role, is_active")
-    .eq("email", normalizedEmail)
+    .ilike("email", normalizedEmail)
+    .limit(1)
     .maybeSingle();
 
   if (error) {
@@ -70,12 +91,12 @@ export async function authenticateAdminCredentials(email, password) {
   }
 
   if (!adminRow || !adminRow.is_active) {
-    return { valid: false, admin: null };
+    return { matchedAdmin: false, valid: false, admin: null };
   }
 
   const passwordValid = verifyAdminPassword(password, adminRow.password_hash);
   if (!passwordValid) {
-    return { valid: false, admin: null };
+    return { matchedAdmin: true, valid: false, admin: null };
   }
 
   await adminSupabase
@@ -84,6 +105,7 @@ export async function authenticateAdminCredentials(email, password) {
     .eq("id", adminRow.id);
 
   return {
+    matchedAdmin: true,
     valid: true,
     admin: {
       id: adminRow.id,
@@ -107,11 +129,11 @@ export async function requireAdminUser() {
   }
 
   const cookieStore = await cookies();
-  const token = bearer || cookieStore.get(ADMIN_SESSION_COOKIE)?.value;
-  const payload = verifyJwt(token, { expectedRole: "admin" });
-  const adminId = payload?.adminId || payload?.sub;
+  const claims = parseAdminTokenClaims(
+    bearer || cookieStore.get(ADMIN_SESSION_COOKIE)?.value
+  );
 
-  if (!adminId || !payload?.email || payload.role !== "admin") {
+  if (!claims) {
     return { authorized: false, status: 401, admin: null };
   }
 
@@ -119,8 +141,8 @@ export async function requireAdminUser() {
   const { data: adminRow, error } = await adminSupabase
     .from("admin_users")
     .select("id, email, full_name, role, is_active")
-    .eq("id", adminId)
-    .eq("email", payload.email)
+    .eq("id", claims.adminId)
+    .ilike("email", claims.email)
     .maybeSingle();
 
   if (error || !adminRow || !adminRow.is_active || adminRow.role !== "admin") {

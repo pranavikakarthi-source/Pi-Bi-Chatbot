@@ -68,7 +68,7 @@ export const otpSchema = z
   .regex(OTP_REGEX, "Please enter a valid 6-digit OTP.");
 
 export const loginSchema = z.object({
-  email: emailSchema,
+  email: adminEmailSchema,
   password: z
     .string({ error: "Password is required." })
     .min(1, "Password is required."),

@@ -95,7 +95,7 @@ function createTray() {
       label: "Admin Panel",
       click: () => {
         showAndFocusWindow();
-        const adminUrl = new URL("/admin/login", getAppUrl()).toString();
+        const adminUrl = new URL("/admin", getAppUrl()).toString();
         mainWindow?.loadURL(adminUrl);
       },
     },

@@ -127,7 +127,7 @@ export default function AuthForm() {
               required
               value={email}
               onChange={(e) => setEmailInput(e.target.value)}
-              placeholder="yourname@gmail.com"
+              placeholder="Enter your email"
               className="w-full h-[48px] rounded-full bg-[#f7f7f7] dark:bg-[#111b21] border border-[#e5e5e5] dark:border-neutral-700 px-5 text-[14px] text-[#111111] dark:text-neutral-100 placeholder:text-[#8c8c8c] dark:placeholder:text-neutral-500 outline-none transition focus:border-[#b3b3b3] focus:bg-white dark:focus:bg-[#162229]"
             />
           </div>
@@ -211,15 +211,6 @@ export default function AuthForm() {
           >
             {isLoading ? "Logging in..." : "Login"}
           </button>
-
-          <p className="text-center text-xs text-neutral-500 dark:text-neutral-400">
-            <Link
-              href="/admin/login"
-              className="font-medium text-[#5b46e5] dark:text-[#818cf8] hover:underline"
-            >
-              Admin Panel Login →
-            </Link>
-          </p>
         </form>
       </div>
     </AuthBoxShell>

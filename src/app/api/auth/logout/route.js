@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { ADMIN_SESSION_COOKIE } from "@/lib/auth/admin";
 import { markUserOffline } from "@/lib/supabase/users";
 import {
   USER_SESSION_COOKIE,
@@ -17,6 +18,7 @@ export async function POST(request) {
 
     const response = NextResponse.json({ ok: true });
     response.cookies.delete(USER_SESSION_COOKIE);
+    response.cookies.delete(ADMIN_SESSION_COOKIE);
     return response;
   } catch (err) {
     const response = NextResponse.json(
@@ -24,6 +26,7 @@ export async function POST(request) {
       { status: 500 }
     );
     response.cookies.delete(USER_SESSION_COOKIE);
+    response.cookies.delete(ADMIN_SESSION_COOKIE);
     return response;
   }
 }
