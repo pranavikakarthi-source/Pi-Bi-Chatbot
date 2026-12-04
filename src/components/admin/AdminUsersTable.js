@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import AvatarBadge from "@/components/chat/AvatarBadge";
+import { performClientLogout } from "@/lib/auth/client-logout";
 
 function formatShortUserId(id) {
   return `USR-${String(id || "").replace(/-/g, "").slice(0, 5).toUpperCase()}`;
@@ -50,7 +50,6 @@ export default function AdminUsersTable({
     pending: 0,
   },
 }) {
-  const router = useRouter();
   const [users, setUsers] = useState(initialUsers);
   const [counts, setCounts] = useState(initialCounts);
   const [searchQuery, setSearchQuery] = useState("");
@@ -191,9 +190,7 @@ export default function AdminUsersTable({
   }
 
   async function handleSignOut() {
-    await fetch("/api/admin/auth/logout", { method: "POST" }).catch(() => {});
-    router.push("/login");
-    router.refresh();
+    await performClientLogout("/api/admin/auth/logout");
   }
 
   const sidebarItems = [

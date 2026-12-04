@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AuthBoxShell from "@/components/auth/AuthBoxShell";
 import AvatarBadge from "@/components/chat/AvatarBadge";
+import { performClientLogout } from "@/lib/auth/client-logout";
 
 export default function PendingApprovalCard({ initialState }) {
   const router = useRouter();
@@ -77,13 +78,7 @@ export default function PendingApprovalCard({ initialState }) {
   async function handleSignOut() {
     if (isSigningOut) return;
     setIsSigningOut(true);
-    try {
-      await fetch("/api/auth/logout", { method: "POST" });
-      router.push("/login");
-      router.refresh();
-    } finally {
-      setIsSigningOut(false);
-    }
+    await performClientLogout("/api/auth/logout");
   }
 
   return (

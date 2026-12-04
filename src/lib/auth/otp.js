@@ -88,3 +88,29 @@ export function getAuthCookieOptions(maxAgeSeconds, request) {
     maxAge: maxAgeSeconds,
   };
 }
+
+/**
+ * Expires one or more auth cookies with matching security/path attributes.
+ */
+export function expireAuthCookies(response, request, cookieNames = []) {
+  const baseOptions = getAuthCookieOptions(0, request);
+  const expiredOptions = {
+    ...baseOptions,
+    maxAge: 0,
+    expires: new Date(0),
+  };
+
+  cookieNames.forEach((name) => {
+    if (name) {
+      response.cookies.set(name, "", expiredOptions);
+    }
+  });
+
+  // Also clear any leftover Supabase cookies so legacy sessions never linger.
+  const requestCookies = request?.cookies?.getAll?.() || [];
+  requestCookies.forEach((c) => {
+    if (c?.name && c.name.startsWith("sb-")) {
+      response.cookies.set(c.name, "", expiredOptions);
+    }
+  });
+}

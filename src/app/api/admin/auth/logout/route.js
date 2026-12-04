@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { ADMIN_SESSION_COOKIE } from "@/lib/auth/admin";
+import { expireAuthCookies } from "@/lib/auth/otp";
 import { markUserOffline } from "@/lib/supabase/users";
 import {
   USER_SESSION_COOKIE,
@@ -12,11 +13,19 @@ export async function POST(request) {
     getUserSessionFromRequest(request) || (await getSessionUserFromCookies());
 
   if (session?.userId) {
-    await markUserOffline(session.userId).catch(() => {});
+    await Promise.race([
+      markUserOffline(session.userId).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 1200)),
+    ]);
   }
 
-  const response = NextResponse.json({ ok: true });
-  response.cookies.delete(ADMIN_SESSION_COOKIE);
-  response.cookies.delete(USER_SESSION_COOKIE);
+  const response = NextResponse.json(
+    { ok: true },
+    { headers: { "Cache-Control": "no-store, max-age=0" } }
+  );
+  expireAuthCookies(response, request, [
+    ADMIN_SESSION_COOKIE,
+    USER_SESSION_COOKIE,
+  ]);
   return response;
 }

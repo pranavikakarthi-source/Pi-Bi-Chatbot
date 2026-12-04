@@ -8,8 +8,33 @@ import AuthBoxShell from "./AuthBoxShell";
 import EyeIcon from "./EyeIcon";
 
 const REMEMBER_EMAIL_KEY = "chatbot_remembered_email";
+const REMEMBER_PASSWORD_KEY = "chatbot_remembered_password";
 
-function subscribeRememberedEmail(callback) {
+function encodeRememberedPassword(value) {
+  try {
+    const bytes = new TextEncoder().encode(String(value || ""));
+    let binary = "";
+    bytes.forEach((b) => {
+      binary += String.fromCharCode(b);
+    });
+    return window.btoa(binary);
+  } catch {
+    return "";
+  }
+}
+
+function decodeRememberedPassword(encoded) {
+  if (!encoded) return "";
+  try {
+    const binary = window.atob(encoded);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return "";
+  }
+}
+
+function subscribeRememberedStore(callback) {
   window.addEventListener("storage", callback);
   return () => window.removeEventListener("storage", callback);
 }
@@ -17,6 +42,16 @@ function subscribeRememberedEmail(callback) {
 function getRememberedEmail() {
   try {
     return window.localStorage.getItem(REMEMBER_EMAIL_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function getRememberedPassword() {
+  try {
+    return decodeRememberedPassword(
+      window.localStorage.getItem(REMEMBER_PASSWORD_KEY) || ""
+    );
   } catch {
     return "";
   }
@@ -30,20 +65,28 @@ export default function AuthForm() {
   const router = useRouter();
 
   const savedEmail = useSyncExternalStore(
-    subscribeRememberedEmail,
+    subscribeRememberedStore,
     getRememberedEmail,
     getEmptySnapshot
   );
 
+  const savedPassword = useSyncExternalStore(
+    subscribeRememberedStore,
+    getRememberedPassword,
+    getEmptySnapshot
+  );
+
   const [emailInput, setEmailInput] = useState(null);
-  const [password, setPassword] = useState("");
+  const [passwordInput, setPasswordInput] = useState(null);
   const [rememberMeInput, setRememberMeInput] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
   const email = emailInput ?? savedEmail;
-  const rememberMe = rememberMeInput ?? Boolean(savedEmail);
+  const password = passwordInput ?? savedPassword;
+  const rememberMe =
+    rememberMeInput ?? (Boolean(savedEmail) || Boolean(savedPassword));
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -75,8 +118,13 @@ export default function AuthForm() {
       try {
         if (rememberMe) {
           window.localStorage.setItem(REMEMBER_EMAIL_KEY, email.trim());
+          window.localStorage.setItem(
+            REMEMBER_PASSWORD_KEY,
+            encodeRememberedPassword(password)
+          );
         } else {
           window.localStorage.removeItem(REMEMBER_EMAIL_KEY);
+          window.localStorage.removeItem(REMEMBER_PASSWORD_KEY);
         }
       } catch {
         // Ignore storage access errors.
@@ -148,7 +196,7 @@ export default function AuthForm() {
                 required
                 minLength={6}
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => setPasswordInput(e.target.value)}
                 placeholder="********"
                 className="w-full h-[48px] rounded-full bg-[#f7f7f7] dark:bg-[#111b21] border border-[#e5e5e5] dark:border-neutral-700 pl-5 pr-12 text-[14px] text-[#111111] dark:text-neutral-100 placeholder:text-[#8c8c8c] dark:placeholder:text-neutral-500 outline-none transition focus:border-[#b3b3b3] focus:bg-white dark:focus:bg-[#162229]"
               />
