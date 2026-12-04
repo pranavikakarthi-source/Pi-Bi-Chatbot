@@ -1,10 +1,10 @@
-import { cookies, headers } from "next/headers";
+import { cookies } from "next/headers";
 import { getAuthCookieOptions } from "@/lib/auth/otp";
 import {
   hashAdminPassword,
   verifyAdminPassword,
 } from "@/lib/auth/admin-core";
-import { extractBearerToken, signJwt, verifyJwt } from "@/lib/auth/jwt";
+import { signJwt, verifyJwt } from "@/lib/auth/jwt";
 
 export const USER_SESSION_COOKIE = "pingme_user_session";
 export const USER_SESSION_EXPIRY_SECONDS = 7 * 24 * 60 * 60; // 7 days
@@ -64,37 +64,28 @@ export function verifyUserSessionToken(token) {
 }
 
 /**
- * Cookie options for storing `USER_SESSION_COOKIE` across HTTP / HTTPS / Electron.
+ * HttpOnly cookie options for storing `USER_SESSION_COOKIE` across HTTP / HTTPS / Electron.
+ * When `rememberMe` is false, omits `maxAge` so the HttpOnly cookie ends on browser close.
  */
-export function getUserSessionCookieOptions(request) {
-  return getAuthCookieOptions(USER_SESSION_EXPIRY_SECONDS, request);
+export function getUserSessionCookieOptions(request, { rememberMe = true } = {}) {
+  return getAuthCookieOptions(
+    rememberMe ? USER_SESSION_EXPIRY_SECONDS : undefined,
+    request
+  );
 }
 
 /**
- * Reads and verifies a user JWT from either `Authorization: Bearer <jwt>` or the HTTP-only cookie.
+ * Reads and verifies the user JWT strictly from the HttpOnly `USER_SESSION_COOKIE`.
  */
 export function getUserSessionFromRequest(request) {
-  const bearer = extractBearerToken(request?.headers?.get?.("authorization"));
   const cookieToken = request?.cookies?.get?.(USER_SESSION_COOKIE)?.value;
-  return verifyUserSessionToken(bearer || cookieToken);
+  return verifyUserSessionToken(cookieToken);
 }
 
 /**
- * Reads and verifies the current Next.js user JWT from request headers (`Bearer`) or `cookies()`.
+ * Reads and verifies the current Next.js user JWT strictly from `cookies()`.
  */
 export async function getSessionUserFromCookies() {
-  let bearer = null;
-  try {
-    const headerStore = await headers();
-    bearer = extractBearerToken(headerStore?.get?.("authorization"));
-  } catch {
-    bearer = null;
-  }
-
-  if (bearer) {
-    return verifyUserSessionToken(bearer);
-  }
-
   const cookieStore = await cookies();
   const token = cookieStore.get(USER_SESSION_COOKIE)?.value;
   return verifyUserSessionToken(token);

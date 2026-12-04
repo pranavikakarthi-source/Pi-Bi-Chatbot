@@ -80,13 +80,18 @@ export function getAuthCookieOptions(maxAgeSeconds, request) {
   const isHttps =
     forwardedProto === "https" || request?.nextUrl?.protocol === "https:";
 
-  return {
+  const options = {
     httpOnly: true,
     sameSite: "lax",
     secure: isHttps,
     path: "/",
-    maxAge: maxAgeSeconds,
   };
+
+  if (typeof maxAgeSeconds === "number" && Number.isFinite(maxAgeSeconds)) {
+    options.maxAge = maxAgeSeconds;
+  }
+
+  return options;
 }
 
 /**

@@ -1,7 +1,7 @@
-import { cookies, headers } from "next/headers";
+import { cookies } from "next/headers";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getAuthCookieOptions } from "@/lib/auth/otp";
-import { extractBearerToken, signJwt, verifyJwt } from "@/lib/auth/jwt";
+import { signJwt, verifyJwt } from "@/lib/auth/jwt";
 import {
   getEnvAdminCredentials,
   seedAdminFromEnv,
@@ -37,14 +37,16 @@ export function createAdminSessionToken(adminRow) {
   );
 }
 
-export function getAdminCookieOptions(request) {
-  return getAuthCookieOptions(ADMIN_SESSION_EXPIRY_SECONDS, request);
+export function getAdminCookieOptions(request, { rememberMe = true } = {}) {
+  return getAuthCookieOptions(
+    rememberMe ? ADMIN_SESSION_EXPIRY_SECONDS : undefined,
+    request
+  );
 }
 
 export function getAdminSessionFromRequest(request) {
-  const bearer = extractBearerToken(request?.headers?.get?.("authorization"));
   const cookieToken = request?.cookies?.get?.(ADMIN_SESSION_COOKIE)?.value;
-  return parseAdminTokenClaims(bearer || cookieToken);
+  return parseAdminTokenClaims(cookieToken);
 }
 
 function parseAdminTokenClaims(token) {
@@ -117,20 +119,12 @@ export async function authenticateAdminCredentials(email, password) {
 }
 
 /**
- * Checks the Next.js HTTP-only JWT cookie (or Bearer JWT) against `public.admin_users`.
+ * Checks the Next.js HTTP-only JWT cookie against `public.admin_users`.
  */
 export async function requireAdminUser() {
-  let bearer = null;
-  try {
-    const headerStore = await headers();
-    bearer = extractBearerToken(headerStore?.get?.("authorization"));
-  } catch {
-    bearer = null;
-  }
-
   const cookieStore = await cookies();
   const claims = parseAdminTokenClaims(
-    bearer || cookieStore.get(ADMIN_SESSION_COOKIE)?.value
+    cookieStore.get(ADMIN_SESSION_COOKIE)?.value
   );
 
   if (!claims) {

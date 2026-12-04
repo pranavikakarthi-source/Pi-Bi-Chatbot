@@ -11,7 +11,6 @@ import {
 } from "@/lib/supabase/users";
 import {
   USER_SESSION_COOKIE,
-  USER_SESSION_EXPIRY_SECONDS,
   createUserSessionToken,
   getUserSessionCookieOptions,
   hashUserPassword,
@@ -101,17 +100,17 @@ export async function POST(request) {
       email: createdUser.email,
     });
 
-    const response = NextResponse.json({
-      ok: true,
-      token: sessionToken,
-      tokenType: "Bearer",
-      expiresIn: USER_SESSION_EXPIRY_SECONDS,
-      redirectTo: "/profile-setup",
-      user: {
-        id: createdUser.id,
-        email: createdUser.email,
+    const response = NextResponse.json(
+      {
+        ok: true,
+        redirectTo: "/profile-setup",
+        user: {
+          id: createdUser.id,
+          email: createdUser.email,
+        },
       },
-    });
+      { headers: { "Cache-Control": "no-store, max-age=0" } }
+    );
 
     response.cookies.set(
       USER_SESSION_COOKIE,

@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   ADMIN_SESSION_COOKIE,
-  ADMIN_SESSION_EXPIRY_SECONDS,
   authenticateAdminCredentials,
   createAdminSessionToken,
   getAdminCookieOptions,
@@ -14,7 +13,6 @@ import {
 } from "@/lib/supabase/users";
 import {
   USER_SESSION_COOKIE,
-  USER_SESSION_EXPIRY_SECONDS,
   createUserSessionToken,
   getUserSessionCookieOptions,
   verifyUserPassword,
@@ -37,6 +35,7 @@ export async function POST(request) {
     }
 
     const { email, password } = parsed.data;
+    const rememberMe = Boolean(body?.rememberMe);
     const adminSupabase = createAdminClient();
 
     // 1. Check `public.admin_users` first
@@ -50,23 +49,23 @@ export async function POST(request) {
       }
 
       const adminToken = createAdminSessionToken(adminCheck.admin);
-      const response = NextResponse.json({
-        ok: true,
-        role: "admin",
-        token: adminToken,
-        tokenType: "Bearer",
-        expiresIn: ADMIN_SESSION_EXPIRY_SECONDS,
-        redirectTo: "/admin",
-        admin: adminCheck.admin,
-      });
+      const response = NextResponse.json(
+        {
+          ok: true,
+          role: "admin",
+          redirectTo: "/admin",
+          admin: adminCheck.admin,
+        },
+        { headers: { "Cache-Control": "no-store, max-age=0" } }
+      );
 
       response.cookies.set(
         ADMIN_SESSION_COOKIE,
         adminToken,
-        getAdminCookieOptions(request)
+        getAdminCookieOptions(request, { rememberMe })
       );
 
-      // If this admin also has an approved chat account in `public.users`, issue their chat cookie too.
+      // If this admin also has an approved chat account in `public.users`, set their HttpOnly chat cookie too.
       const { user: dualChatUser } = await getUserByEmail(adminSupabase, email);
       if (dualChatUser) {
         const chatState = resolveUserApprovalState(dualChatUser);
@@ -79,7 +78,7 @@ export async function POST(request) {
           response.cookies.set(
             USER_SESSION_COOKIE,
             userToken,
-            getUserSessionCookieOptions(request)
+            getUserSessionCookieOptions(request, { rememberMe })
           );
         }
       }
@@ -114,24 +113,24 @@ export async function POST(request) {
       email: activeUser.email,
     });
 
-    const response = NextResponse.json({
-      ok: true,
-      role: "user",
-      token: sessionToken,
-      tokenType: "Bearer",
-      expiresIn: USER_SESSION_EXPIRY_SECONDS,
-      redirectTo,
-      approvalStatus: accessState.approvalStatus,
-      user: {
-        id: activeUser.id,
-        email: activeUser.email,
+    const response = NextResponse.json(
+      {
+        ok: true,
+        role: "user",
+        redirectTo,
+        approvalStatus: accessState.approvalStatus,
+        user: {
+          id: activeUser.id,
+          email: activeUser.email,
+        },
       },
-    });
+      { headers: { "Cache-Control": "no-store, max-age=0" } }
+    );
 
     response.cookies.set(
       USER_SESSION_COOKIE,
       sessionToken,
-      getUserSessionCookieOptions(request)
+      getUserSessionCookieOptions(request, { rememberMe })
     );
 
     return response;

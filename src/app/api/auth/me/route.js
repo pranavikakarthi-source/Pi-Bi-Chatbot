@@ -13,14 +13,13 @@ export async function GET(request) {
 
     if (!jwtClaims || !state.authenticated || !state.user) {
       return NextResponse.json(
-        { authenticated: false, error: "Invalid or expired JWT token." },
+        { authenticated: false, error: "Invalid or expired session." },
         { status: 401 }
       );
     }
 
     return NextResponse.json({
       authenticated: true,
-      tokenType: "Bearer",
       session: {
         sub: jwtClaims.userId,
         email: jwtClaims.email,
@@ -44,7 +43,7 @@ export async function GET(request) {
     return NextResponse.json(
       {
         authenticated: false,
-        error: err instanceof Error ? err.message : "Failed to verify JWT.",
+        error: err instanceof Error ? err.message : "Failed to verify session.",
       },
       { status: 500 }
     );
